@@ -410,12 +410,12 @@ export function projections(candles) {
 }
 
 // Nearest levels above/below price: closing beyond them is the bull/bear trigger.
-export function triggerLevels(candles, pivots) {
+export function triggerLevels(candles, pivots, yearCandles = 365) {
   if (!candles || candles.length < 20) return { bull: [], bear: [] };
   const closes = candles.map((c) => c.c);
   const price = closes[closes.length - 1];
   const recent = candles.slice(-21, -1);
-  const year = candles.slice(-366, -1);
+  const year = candles.slice(-(yearCandles + 1), -1);
   const levels = [
     pivots && { label: "Pivot R1", value: pivots.classic.r1 },
     pivots && { label: "Pivot R2", value: pivots.classic.r2 },

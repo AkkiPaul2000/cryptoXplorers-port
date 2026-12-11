@@ -42,8 +42,8 @@ export const TOPICS = [
   { key: "ai", label: "AI", match: /\b(ai|artificial intelligence|agents?)\b/i },
 ];
 
-const BULLISH = /\b(surg\w*|soar\w*|rall(y|ies|ied)|jump\w*|gains?|gained|record|all-time high|approv\w*|inflows?|adopt\w*|partner\w*|bull\w*|breakout|rebound\w*|recover\w*|climb\w*|rises?|rising|rose|boost\w*|outperform\w*|accumulat\w*|upgrade\w*)\b/gi;
-const BEARISH = /\b(plung\w*|crash\w*|drops?|dropped|fall\w*|fell|slump\w*|tumbl\w*|sink\w*|sank|hack\w*|exploit\w*|lawsuits?|sues?|sued|bans?|banned|outflows?|liquidat\w*|bear\w*|sell-?offs?|fraud|scam\w*|probe\w*|fines?|fined|delist\w*|declin\w*|loss(es)?|warn\w*|fears?|slid\w*|dump\w*|underperform\w*|stolen|halt\w*|trapped)\b/gi;
+export const BULLISH = /\b(surg\w*|soar\w*|rall(y|ies|ied)|jump\w*|gains?|gained|record|all-time high|approv\w*|inflows?|adopt\w*|partner\w*|bull\w*|breakout|rebound\w*|recover\w*|climb\w*|rises?|rising|rose|boost\w*|outperform\w*|accumulat\w*|upgrade\w*)\b/gi;
+export const BEARISH = /\b(plung\w*|crash\w*|drops?|dropped|fall\w*|fell|slump\w*|tumbl\w*|sink\w*|sank|hack\w*|exploit\w*|lawsuits?|sues?|sued|bans?|banned|outflows?|liquidat\w*|bear\w*|sell-?offs?|fraud|scam\w*|probe\w*|fines?|fined|delist\w*|declin\w*|loss(es)?|warn\w*|fears?|slid\w*|dump\w*|underperform\w*|stolen|halt\w*|trapped)\b/gi;
 const AHEAD = /\b(will|plans?|planned|upcoming|next (week|month|year|quarter)|set to|expected|expects?|deadline|votes?|decision|scheduled|could|forecast\w*|predict\w*|outlook|ahead|eyes|targets?|by (q[1-4]|20\d\d))\b/i;
 
 // Keyword heuristics: good enough to sort and filter headlines, not a sentiment model.

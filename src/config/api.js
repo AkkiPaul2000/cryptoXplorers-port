@@ -58,3 +58,30 @@ export const CoinTwitter = (id) => `https://api.coinpaprika.com/v1/coins/${id}/t
 export const RssCoinTelegraph = () => `${process.env.PUBLIC_URL}/rss/cointelegraph`;
 
 export const RssCoinDesk = () => `${process.env.PUBLIC_URL}/rss/coindesk`;
+
+// Indian stocks (MoneyXplorers, the private /money desk). Moneycontrol's chart API sends CORS headers, so the browser
+// calls it directly. The NSE filings and the news feeds don't: like the RSS above, the dev server proxies
+// them (setupProxy.js) and the Pages workflow snapshots them, both from config/stockFeeds.json.
+const MC = "https://priceapi.moneycontrol.com/techCharts/indianMarket";
+
+// resolution → [candles to ask for, days to look back]
+const STOCK_RANGE = { 60: [300, 90], "1D": [500, 730], "1W": [260, 1830] };
+
+export const NIFTY50 = "in;NSX";
+
+export const StockHistory = (symbol, resolution = "1D") => {
+  const [count, days] = STOCK_RANGE[resolution];
+  const to = Math.floor(Date.now() / 1000);
+  const kind = symbol === NIFTY50 ? "index" : "stock";
+  return `${MC}/${kind}/history?symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&from=${to - days * 86400}&to=${to}&countback=${count}&currencyCode=INR`;
+};
+
+export const StockSearch = (query) => `${MC}/stock/search?limit=10&query=${encodeURIComponent(query)}&type=&exchange=`;
+
+export const StockFeed = (name) => `${process.env.PUBLIC_URL}/feeds/${name}`;
+
+// Valuation and delivery figures, keyed by Moneycontrol's own id; its site search (also CORS-open) finds
+// the id from an ISIN or NSE symbol.
+export const StockQuote = (id) => `https://priceapi.moneycontrol.com/pricefeed/nse/equitycash/${encodeURIComponent(id)}`;
+
+export const StockId = (query) => `https://www.moneycontrol.com/mccode/common/autosuggestion_solr.php?classic=true&type=1&format=json&query=${encodeURIComponent(query)}`;

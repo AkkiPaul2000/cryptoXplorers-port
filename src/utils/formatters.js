@@ -26,6 +26,16 @@ export function formatMarketCap(value, symbol = "") {
   return `${symbol}${compact.format(value)}`;
 }
 
+// Indian units: ₹1.25 Cr, ₹48.20 L, ₹9,500.
+export function formatInr(value) {
+  if (isBlank(value)) return "—";
+  const abs = Math.abs(Number(value));
+  const sign = Number(value) < 0 ? "−" : "";
+  if (abs >= 1e7) return `${sign}₹${(abs / 1e7).toFixed(2)} Cr`;
+  if (abs >= 1e5) return `${sign}₹${(abs / 1e5).toFixed(2)} L`;
+  return `${sign}₹${abs.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+}
+
 export function formatPercent(value) {
   if (isBlank(value)) return "—";
   const sign = value > 0 ? "+" : "";

@@ -116,10 +116,10 @@ function RangeRow({ label, range, price, scale, symbol }) {
   );
 }
 
-function TriggersCard({ daily, pivots, scale, symbol, headlines }) {
-  const levels = triggerLevels(daily, pivots);
-  const week = expectedRange(daily, 7);
-  const month = expectedRange(daily, 30);
+function TriggersCard({ daily, pivots, scale, symbol, headlines, market }) {
+  const levels = triggerLevels(daily, pivots, market.year);
+  const week = expectedRange(daily, market.week);
+  const month = expectedRange(daily, market.month);
   const upcoming = projections(daily);
   const catalysts = headlines.filter((item) => item.upcoming).slice(0, 2);
 
@@ -319,8 +319,8 @@ function PivotCard({ pivots, prev, price, scale, symbol }) {
 }
 
 // Close-only history has no highs/lows for pivots, so show the averages and recent extremes instead.
-function KeyLevelsCard({ daily, price, scale, symbol }) {
-  const levels = triggerLevels(daily, null);
+function KeyLevelsCard({ daily, price, scale, symbol, market }) {
+  const levels = triggerLevels(daily, null, market.year);
   const rows = [...levels.bull].reverse().concat(levels.bear).map((level) => ({ key: level.label, ...level }));
   return (
     <Paper variant="glass" sx={{ p: 2.5, height: "100%" }}>
@@ -335,7 +335,8 @@ function KeyLevelsCard({ daily, price, scale, symbol }) {
   );
 }
 
-function TechnicalLevels({ daily, ohlc, scale, symbol, headlines = [] }) {
+// `market` gives the candle counts for a year, a week and a month (crypto trades every day).
+function TechnicalLevels({ daily, ohlc, scale, symbol, headlines = [], market = { year: 365, week: 7, month: 30 } }) {
   const prev = daily[daily.length - 2];
   const price = daily[daily.length - 1].c;
   const pivots = ohlc && prev ? pivotLevels(prev) : null;
@@ -344,7 +345,7 @@ function TechnicalLevels({ daily, ohlc, scale, symbol, headlines = [] }) {
     <Grid container spacing={2.5}>
       <Grid item xs={12} md={7}>
         <Reveal sx={{ height: "100%" }}>
-          <TriggersCard daily={daily} pivots={pivots} scale={scale} symbol={symbol} headlines={headlines} />
+          <TriggersCard daily={daily} pivots={pivots} scale={scale} symbol={symbol} headlines={headlines} market={market} />
         </Reveal>
       </Grid>
       <Grid item xs={12} md={5}>
@@ -352,7 +353,7 @@ function TechnicalLevels({ daily, ohlc, scale, symbol, headlines = [] }) {
           {pivots ? (
             <PivotCard pivots={pivots} prev={prev} price={price} scale={scale} symbol={symbol} />
           ) : (
-            <KeyLevelsCard daily={daily} price={price} scale={scale} symbol={symbol} />
+            <KeyLevelsCard daily={daily} price={price} scale={scale} symbol={symbol} market={market} />
           )}
         </Reveal>
       </Grid>

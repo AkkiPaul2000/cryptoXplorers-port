@@ -1,6 +1,6 @@
 import "./App.css";
-import React from "react";
-import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
+import React, { Suspense, lazy } from "react";
+import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
 import { Box, Button, Container, ThemeProvider, Typography } from "@mui/material";
 import CssBaseline from "@mui/material/CssBaseline";
 
@@ -13,6 +13,12 @@ import CoinPage from "./pages/CoinPage";
 import NewsPage from "./pages/NewsPage";
 import BrandLoader from "./components/BrandLoader";
 import PageFade from "./components/PageFade";
+
+// The private Indian-stocks desk. No link points here, and its code loads only on its own routes,
+// so regular visitors never download it. Hidden, not locked: the bundle is public, which is why the
+// portfolio itself lives only in the owner's browser storage.
+const StocksDesk = lazy(() => import("./pages/StocksDesk"));
+const StockPage = lazy(() => import("./pages/StockPage"));
 
 function NotFound() {
   return (
@@ -49,12 +55,18 @@ function App() {
           <TickerTape />
           <Box component="main" sx={{ flex: 1 }}>
             <PageFade>
-              <Routes>
-                <Route path="/" element={<Homepage />} />
-                <Route path="/coins/:id" element={<CoinPage />} />
-                <Route path="/news" element={<NewsPage />} />
-                <Route path="*" element={<NotFound />} />
-              </Routes>
+              <Suspense fallback={null}>
+                <Routes>
+                  <Route path="/" element={<Homepage />} />
+                  <Route path="/coins/:id" element={<CoinPage />} />
+                  <Route path="/news" element={<NewsPage />} />
+                  <Route path="/money" element={<StocksDesk />} />
+                  <Route path="/money/:symbol" element={<StockPage />} />
+                  {/* The desk's address before it became MoneyXplorers, so old bookmarks still open it. */}
+                  <Route path="/dalal/*" element={<Navigate to="/money" replace />} />
+                  <Route path="*" element={<NotFound />} />
+                </Routes>
+              </Suspense>
             </PageFade>
           </Box>
           <Footer />
