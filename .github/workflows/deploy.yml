@@ -44,6 +44,16 @@ jobs:
           mkdir -p build/rss
           curl -sfL --retry 3 https://cointelegraph.com/rss -o build/rss/cointelegraph || echo "::warning::Cointelegraph feed unavailable"
           curl -sfL --retry 3 https://www.coindesk.com/arc/outboundfeeds/rss -o build/rss/coindesk || echo "::warning::CoinDesk feed unavailable"
+      # Indian-stock feeds for the private /money desk (MoneyXplorers): same snapshot idea, list shared with the dev proxy.
+      # The request says what it is (NSE turns away curl's default user-agent but accepts a named reader).
+      # NSE can still refuse cloud IPs; a feed that fails is skipped and the page says which one is missing.
+      - name: Snapshot stock feeds
+        run: |
+          mkdir -p build/feeds
+          jq -r 'to_entries[] | "\(.key) \(.value)"' src/config/stockFeeds.json | while read -r name url; do
+            curl -sfL --remove-on-error --retry 2 -m 30 -A "feed-snapshot/1.0 (personal RSS reader)" "$url" -o "build/feeds/$name" \
+              || echo "::warning::$name feed unavailable"
+          done
       - uses: actions/upload-pages-artifact@v5
         with:
           path: build

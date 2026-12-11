@@ -1,0 +1,11 @@
+{
+  "et": "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms",
+  "ipo": "https://economictimes.indiatimes.com/markets/ipos/fpos/rssfeeds/14655708.cms",
+  "mint": "https://www.livemint.com/rss/markets",
+  "hbl": "https://www.thehindubusinessline.com/markets/feeder/default.rss",
+  "filings": "https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml",
+  "actions": "https://nsearchives.nseindia.com/content/RSS/Corporate_action.xml",
+  "offers": "https://nsearchives.nseindia.com/content/RSS/Offer_Documents.xml",
+  "bulk": "https://nsearchives.nseindia.com/content/equities/bulk.csv",
+  "block": "https://nsearchives.nseindia.com/content/equities/block.csv"
+}

@@ -17,7 +17,7 @@ export const investable = (coin) => !isStable(coin) && !isWrapped(coin);
 export const isPegged = (coin) =>
   isStable(coin) && !isWrapped(coin) && !/gold|eur|xau|paxg/i.test(`${coin.name} ${coin.symbol}`);
 
-const clamp = (value, min = 0, max = 100) => Math.max(min, Math.min(max, value));
+export const clamp = (value, min = 0, max = 100) => Math.max(min, Math.min(max, value));
 const get = (coin, key) => Number(coin?.[key]) || 0;
 const h1 = (c) => get(c, "price_change_percentage_1h");
 const d1 = (c) => get(c, "price_change_percentage_24h");
@@ -102,7 +102,7 @@ export function biasLabel(score) {
   return "Bearish";
 }
 
-function weigh(parts) {
+export function weigh(parts) {
   const active = parts.filter((part) => part.weight > 0);
   const total = active.reduce((sum, part) => sum + part.weight, 0) || 1;
   return Math.round(active.reduce((sum, part) => sum + part.score * part.weight, 0) / total);

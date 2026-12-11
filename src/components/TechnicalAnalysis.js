@@ -79,6 +79,18 @@ const PERIODS = [
   ["1Y", 365],
 ];
 
+// What differs between markets. Crypto trades every day, so a year is 365 candles; the stocks desk
+// passes its own calendar (252 sessions), benchmark and suitability notes.
+const CRYPTO = {
+  periods: PERIODS,
+  year: 365,
+  week: 7,
+  month: 30,
+  events: 120,
+  fit: horizonFit,
+  benchInfo: "Price change over each period next to Bitcoin and Ethereum. Beating Bitcoin — the market's benchmark — means the coin is outperforming the crypto market.",
+};
+
 const EVENT_TONE = { bull: tokens.up, bear: tokens.down, watch: tokens.violet, warn: tokens.orange };
 
 function SignalChip({ signal }) {
@@ -306,13 +318,13 @@ function Consensus({ frames }) {
   );
 }
 
-function RelativePerformance({ coin, data }) {
-  const series = [
-    { label: coin.symbol, candles: data.daily, color: tokens.gold },
+function RelativePerformance({ coin, data, market }) {
+  const benchmarks = data.benchmarks || [
     data.btc && { label: "BTC", candles: data.btc, color: tokens.orange },
     data.eth && { label: "ETH", candles: data.eth, color: tokens.violet },
-  ].filter(Boolean);
-  const periods = PERIODS.map(([label, days]) => ({ label, values: series.map((s) => periodReturn(s.candles, days)) })).filter(
+  ];
+  const series = [{ label: coin.symbol, candles: data.daily, color: tokens.gold }, ...benchmarks].filter(Boolean);
+  const periods = market.periods.map(([label, days]) => ({ label, values: series.map((s) => periodReturn(s.candles, days)) })).filter(
     (period) => period.values[0] != null
   );
   const bench = series[1];
@@ -363,7 +375,7 @@ function RelativePerformance({ coin, data }) {
         icon={<CompareArrowsIcon />}
         color={tokens.orange}
         title="Outperform or underperform?"
-        info="Price change over each period next to Bitcoin and Ethereum. Beating Bitcoin — the market's benchmark — means the coin is outperforming the crypto market."
+        info={market.benchInfo}
       />
       {verdicts.length > 0 && (
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1.5, flexWrap: "wrap" }}>
@@ -532,9 +544,8 @@ function SignalTimeline({ events }) {
   );
 }
 
-function TechnicalAnalysis({ coin, symbol, currency, headlines = [] }) {
-  const pegged = isPegged(coin);
-  const data = useTechnicals(coin, { pegged });
+// Presentational: `data` is { loading, failed, daily, hourly, weekly, ohlc, … } from any candle source.
+export function TechnicalReport({ coin, data, pegged = false, symbol, currency, headlines = [], market = CRYPTO }) {
   const scale = coin.usdPrice ? coin.current_price / coin.usdPrice : 1;
 
   const frames = useMemo(() => {
@@ -553,11 +564,11 @@ function TechnicalAnalysis({ coin, symbol, currency, headlines = [] }) {
       HORIZONS.map((horizon) => ({
         ...horizon,
         frame: horizon.frames.map((key) => frames.find((f) => f.key === key)).find(Boolean),
-        fit: horizonFit(horizon.key, { daily: data.daily, coin }),
+        fit: market.fit(horizon.key, { daily: data.daily, coin }),
       })),
-    [frames, data.daily, coin]
+    [frames, data.daily, coin, market]
   );
-  const events = useMemo(() => (data.daily && !pegged ? signalEvents(data.daily) : []), [data.daily, pegged]);
+  const events = useMemo(() => (data.daily && !pegged ? signalEvents(data.daily, market.events) : []), [data.daily, pegged, market.events]);
 
   const rated = horizons.filter((h) => h.frame);
   const score = rated.length ? rated.reduce((sum, h) => sum + h.frame.summary.score, 0) / rated.length : 0;
@@ -569,7 +580,7 @@ function TechnicalAnalysis({ coin, symbol, currency, headlines = [] }) {
     }),
     { buy: 0, neutral: 0, sell: 0 }
   );
-  const sourceLabel = data.source === "coinpaprika" ? "CoinPaprika daily closes" : "Binance candles";
+  const sourceLabel = data.sourceLabel || (data.source === "coinpaprika" ? "CoinPaprika daily closes" : "Binance candles");
 
   let body;
   if (pegged) {
@@ -616,11 +627,11 @@ function TechnicalAnalysis({ coin, symbol, currency, headlines = [] }) {
         </Grid>
         <Grid item xs={12} md={7}>
           <Reveal delay={100} sx={{ height: "100%" }}>
-            <RelativePerformance coin={coin} data={data} />
+            <RelativePerformance coin={coin} data={data} market={market} />
           </Reveal>
         </Grid>
         <Grid item xs={12}>
-          <TechnicalLevels daily={data.daily} ohlc={data.ohlc} scale={scale} symbol={symbol} headlines={headlines} />
+          <TechnicalLevels daily={data.daily} ohlc={data.ohlc} scale={scale} symbol={symbol} headlines={headlines} market={market} />
         </Grid>
         <Grid item xs={12}>
           <Reveal>
@@ -658,6 +669,12 @@ function TechnicalAnalysis({ coin, symbol, currency, headlines = [] }) {
       {body}
     </Box>
   );
+}
+
+function TechnicalAnalysis({ coin, ...rest }) {
+  const pegged = isPegged(coin);
+  const data = useTechnicals(coin, { pegged });
+  return <TechnicalReport coin={coin} data={data} pegged={pegged} {...rest} />;
 }
 
 export default TechnicalAnalysis;

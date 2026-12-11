@@ -8,7 +8,7 @@ const STOPS = [tokens.down, tokens.orange, tokens.gold, "#8BD17C", tokens.up];
 export const biasColor = (score) => (score >= 55 ? tokens.up : score <= 45 ? tokens.down : tokens.gold);
 
 // Gauge + factor bars for a { score, label, parts } outlook from utils/signals.
-function Outlook({ outlook, title, icon, color = tokens.violet, info, footnote }) {
+function Outlook({ outlook, title, icon, color = tokens.violet, info, footnote, children }) {
   const tone = biasColor(outlook.score);
   return (
     <Paper variant="glass" sx={{ p: 2.5, height: "100%" }}>
@@ -53,6 +53,7 @@ function Outlook({ outlook, title, icon, color = tokens.violet, info, footnote }
             </Box>
           ))}
       </Box>
+      {children}
       {footnote && (
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 2, fontStyle: "italic" }}>
           {footnote}
