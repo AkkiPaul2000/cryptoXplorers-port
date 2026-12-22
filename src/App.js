@@ -14,9 +14,9 @@ import NewsPage from "./pages/NewsPage";
 import BrandLoader from "./components/BrandLoader";
 import PageFade from "./components/PageFade";
 
-// The private Indian-stocks desk. No link points here, and its code loads only on its own routes,
-// so regular visitors never download it. Hidden, not locked: the bundle is public, which is why the
-// portfolio itself lives only in the owner's browser storage.
+// The Indian-stocks desk, reached from the swap button in the header. Its code loads only on its own
+// routes, so visitors who stay on the crypto side never download it. Anyone can open it, which is why the
+// portfolio itself lives only in each visitor's own browser storage.
 const StocksDesk = lazy(() => import("./pages/StocksDesk"));
 const StockPage = lazy(() => import("./pages/StockPage"));
 

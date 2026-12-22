@@ -21,32 +21,74 @@ export const stockInfo = (symbol) => BY_SYMBOL.get(symbol) || { symbol, name: sy
 // How the press writes names the registry spells differently. Keys are normName() output.
 export const ALIASES = {
   ril: "RELIANCE",
+  reliance: "RELIANCE",
   sbi: "SBIN",
+  "sbi card": "SBICARD",
+  "sbi cards": "SBICARD",
   "l t": "LT",
   "m m": "M&M",
+  "m m finance": "M&MFIN",
+  "m m financial": "M&MFIN",
+  "mahindra finance": "M&MFIN",
   hul: "HINDUNILVR",
   airtel: "BHARTIARTL",
   maruti: "MARUTI",
+  "tata motors pv": "TMPV",
+  motherson: "MOTHERSON",
+  "tube investments": "TIINDIA",
+  "container corp": "CONCOR",
+  "union bank": "UNIONBANK",
+  ltimindtree: "LTM",
+  "dr lal pathlabs": "LALPATHLAB",
+  eih: "EIHOTEL",
+  "mazagon dock": "MAZDOCK",
   "kotak bank": "KOTAKBANK",
+  "icici prudential amc": "ICICIAMC",
+  "icici prudential life": "ICICILIFE",
   "adani ports": "ADANIPORTS",
-  "sun pharma": "SUNPHARMA",
-  "dr reddys": "DRREDDY",
-  titan: "TITAN",
-  nestle: "NESTLEIND",
   zomato: "ETERNAL",
   paytm: "PAYTM",
   nykaa: "NYKAA",
+  groww: "GROWW",
+  firstcry: "FIRSTCRY",
   policybazaar: "POLICYBZR",
   lic: "LICI",
   indigo: "INDIGO",
   dmart: "DMART",
-  "jio financial": "JIOFIN",
+  rec: "RECLTD",
+  ceat: "CEATLTD",
+  hpcl: "HINDPETRO",
+  iocl: "IOC",
+  nalco: "NATIONALUM",
   "power grid": "POWERGRID",
-  "hcl tech": "HCLTECH",
-  ultratech: "ULTRACEMCO",
+  "bse share": "BSE",
+  "bse shares": "BSE",
+  "mcx share": "MCX",
+  "mcx shares": "MCX",
 };
-// Company names and tickers that are also ordinary words or other things ("BSE Sensex", "MCX gold").
-const VAGUE_NAMES = new Set(["eternal", "cupid", "astral", "trident", "rites", "sobha"]);
+// Words the press leaves off the end of a registered name: "Tata Power Company" is just Tata Power.
+const TAIL = new Set(
+  "india industries industrial enterprise enterprises energy power co corp tech finance financial services products pharma labs lifesciences healthcare hospitals institute international solutions systems electricals electronics consumer foods beverages chemicals cement cements metal metals infra projects developers properties holdings investment investments insurance general allied bank jewellers textiles engineering engineers shipbuilders logistics communications network networks mobility motor motors ventures capital asset management amc".split(" ")
+);
+// Names that stay clear when cut to a single word. Others turn into ordinary words or someone else ("Tejas" is a fighter jet).
+const ONE_WORD = new Set(
+  "abbott acutaas aether afcons alkem ambuja ather aurobindo balkrishna bata belrise britannia cartrade castrol cemindia cohance coromandel cummins dabur devyani divis dixon eclerx eicher elecon emcure exide firstsource gabriel glaxosmithkline glenmark grasim gravita havells hexaware hindalco honasa hyundai indusind ircon kaynes laurus lenskart lodha manappuram natco nestle netweb neuland patanjali pidilite polycab sammaan sansera signatureglobal suzlon syngene timken titan ultratech zydus".split(" ")
+);
+// Phrases that hold a Nifty 500 name but mean something else: other companies (found by running NSE's whole list of
+// listed companies through mentions()), and cut names that are a group, a region or a commodity.
+const NOBODY = [
+  "reserve bank of india", "reliance on", "reliance infra", "reliance communications", "reliance home", "reliance industrial", "reliance chemotex",
+  "reliance group", "reliance capital", "sbi funds", "sbi mutual fund", "sbi mf", "sbi securities", "lic mutual fund",
+  "lic mf", "south indian bank", "south indian", "indigo paints", "pnb gilts", "iifl capital", "iifl securities",
+  "sun pharma advanced", "gujarat ambuja", "dalmia bharat sugar", "jay bharat maruti", "builders engineers india", "shipping corp of india land", "beml land",
+  "bls e services", "bls polymers", "bosch home", "balkrishna paper", "cyient dlm", "eih associated", "eimco elecon", "emami paper",
+  "emami realty", "igl spirits", "usha martin education", "aditya birla", "icici prudential", "nippon life", "indian railway",
+  "indian overseas", "jammu kashmir", "oil natural gas",
+];
+// Research houses are quoted far more often than they are the news.
+const HOUSES = ["CRISIL", "MOTILALOFS", "NUVAMA", "JMFINANCIL", "ANGELONE"];
+const QUOTED = /\b(says?|sees|picks?|recommends?|expects?|upgrades?|downgrades?|initiates?|bets?|lists|target|according to|stocks? to (buy|watch))\b/i;
+// Tickers that are also other things in a headline ("BSE Sensex", "MCX gold").
 const VAGUE_TICKERS = new Set(["BSE", "MCX", "IDEA", "OIL", "ACE", "FACT", "NAVA", "AZAD", "ATUL"]);
 
 export const normName = (text = "") =>
@@ -57,24 +99,34 @@ export const normName = (text = "") =>
     .replace(/\b(the|ltd|limited|and)\b/g, " ")
     .replace(/\bcompany\b/g, "co")
     .replace(/\bcorporation\b/g, "corp")
+    .replace(/\bpharmaceuticals?\b/g, "pharma")
+    .replace(/\btechnolog(y|ies)\b/g, "tech")
+    .replace(/\blaborator(y|ies)\b/g, "labs")
+    .replace(/\binfrastructure\b/g, "infra")
     .replace(/\s+/g, " ")
     .trim();
 
 // Lookup tables. `exact` resolves a whole company name; `names` and `tickers` are the safe subset
-// for spotting companies inside a sentence.
-export function nameIndex(extraSymbols = []) {
+// for spotting companies inside a sentence. `extraNames` gives the company names of extra symbols, once known.
+export function nameIndex(extraSymbols = [], extraNames = {}) {
   const exact = new Map();
-  const names = new Map(Object.entries(ALIASES));
-  UNIVERSE.forEach(({ symbol, name }) => {
+  const names = new Map([...NOBODY.map((name) => [name, null]), ...Object.entries(ALIASES)]);
+  const cut = new Map(); // shortened name → symbol, or null once two companies share it
+  const add = (symbol, name) => {
     const key = normName(name);
-    const words = key.split(" ");
+    if (!key || exact.has(key)) return;
     exact.set(key, symbol);
-    if (words.length > 1 || (key.length >= 5 && !VAGUE_NAMES.has(key))) names.set(key, symbol);
-    // "Maruti Suzuki India" is usually written without the "India" (but "Bank of India" is not "Bank of").
-    if (words.length > 2 && words[words.length - 1] === "india" && words[words.length - 2] !== "of") {
-      names.set(words.slice(0, -1).join(" "), symbol);
+    if (key.includes(" ") || (key.length >= 5 && BY_SYMBOL.has(symbol))) names.set(key, symbol);
+    const words = key.split(" ");
+    // "Bank of India" is never cut to "Bank of".
+    while (words.length > 1 && TAIL.has(words.pop()) && words[words.length - 1] !== "of") {
+      const short = words.join(" ");
+      cut.set(short, cut.has(short) ? null : symbol);
     }
-  });
+  };
+  UNIVERSE.forEach(({ symbol, name }) => add(symbol, name));
+  Object.entries(extraNames).forEach(([symbol, name]) => add(symbol, name));
+  cut.forEach((symbol, short) => symbol && !names.has(short) && (short.includes(" ") || ONE_WORD.has(short)) && names.set(short, symbol));
   const all = new Set([...UNIVERSE.map((stock) => stock.symbol), ...extraSymbols]);
   return {
     exact,
@@ -85,22 +137,26 @@ export function nameIndex(extraSymbols = []) {
   };
 }
 
-// Symbols a headline names: exact upper-case tickers ("TCS", "M&M") and company names, longest first
-// so "Reliance Power" is never read as Reliance Industries.
+// Symbols a headline names, read left to right with the longest name first, so "ITC Hotels" is not also ITC and
+// "South Indian Bank" is not Indian Bank. Names count only when capitalised: "reliance on imports" names nobody.
 export function mentions(text, index) {
+  const words = text.split(/[^\w&.'’-]+/).flatMap((raw) => normName(raw).split(" ").filter(Boolean).map((word) => ({ word, raw })));
+  const named = (from, to) => {
+    const part = words.slice(from, to);
+    if (!part.every(({ word, raw }) => /[A-Z0-9]/.test(raw) || /^(of|on|shares?)$/.test(word))) return undefined;
+    const name = part.map(({ word }) => word).join(" ");
+    return index.names.has(name) || !/['’]s$/.test(part[part.length - 1].raw) ? index.names.get(name) : index.names.get(name.slice(0, -1)); // "Wipro's"
+  };
   const found = new Set();
-  (text.match(/[A-Z][A-Z0-9&-]{2,}/g) || []).forEach((token) => index.tickers.has(token) && found.add(token));
-  const words = normName(text).split(" ");
-  for (let i = 0; i < words.length; i += 1) {
-    for (let size = Math.min(5, words.length - i); size >= 1; size -= 1) {
-      const symbol = index.names.get(words.slice(i, i + size).join(" "));
-      if (symbol) {
-        found.add(symbol);
-        i += size - 1;
-        break;
-      }
-    }
+  for (let at = 0; at < words.length; ) {
+    let end = Math.min(words.length, at + 5);
+    while (end > at && named(at, end) === undefined) end -= 1;
+    const [ticker] = words[at].raw.match(/^[A-Z0-9][A-Z0-9&-]+[A-Z0-9]/) || [];
+    const symbol = end > at ? named(at, end) : index.tickers.has(ticker) && ticker;
+    if (symbol) found.add(symbol);
+    at = Math.max(end, at + 1);
   }
+  if (QUOTED.test(text)) HOUSES.forEach((house) => found.delete(house));
   return [...found];
 }
 
@@ -108,7 +164,9 @@ export function mentions(text, index) {
 
 const IST = 19800000; // UTC+05:30
 const DAY = 86400000;
+const dayNo = (ms) => Math.floor((ms + IST) / DAY); // the IST calendar day, as a number
 export const istDate = (ms) => new Date(ms + IST).toISOString().slice(0, 10);
+export const fullDay = (date) => new Date(date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }); // "2025-08-26" → "26 Aug 2025"
 export const istDay = (ms) => new Date(ms + IST).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }); // "Nov 18"
 
 // Moneycontrol history { s, t, o, h, l, c, v } → candles { t, o, h, l, c, v }, oldest first.
@@ -123,12 +181,12 @@ export function fromMoneycontrol(data) {
 // is open today's candle is still forming (partial volume, moving close), so signals ignore it.
 export function sessions(candles, now = Date.now()) {
   // The newest day can arrive twice (a live row and a settled one): the later row wins.
-  const days = candles.filter((candle, i) => i === candles.length - 1 || istDate(candle.t) !== istDate(candles[i + 1].t));
+  const days = candles.filter((candle, i) => i === candles.length - 1 || dayNo(candle.t) !== dayNo(candles[i + 1].t));
   const clock = new Date(now + IST);
   const minutes = clock.getUTCHours() * 60 + clock.getUTCMinutes();
   const open = clock.getUTCDay() % 6 !== 0 && minutes >= 555 && minutes < 960; // Mon–Fri 09:15–16:00 IST
   const last = days[days.length - 1];
-  const live = Boolean(open && last && istDate(last.t) === istDate(now));
+  const live = Boolean(open && last && dayNo(last.t) === dayNo(now));
   return { days, closed: live ? days.slice(0, -1) : days, live };
 }
 
@@ -139,21 +197,80 @@ const deviation = (list) => {
   const mean = list.reduce((a, b) => a + b, 0) / list.length;
   return Math.sqrt(list.reduce((sum, x) => sum + (x - mean) ** 2, 0) / (list.length - 1));
 };
-// Moneycontrol back-adjusts history for splits and bonuses, but around an ex-date its rows can disagree
-// (seen live: history divided by 100 for a 10:1 split while the day's price was right, a fake 10x jump).
-// NSE price bands make a real one-session move beyond about -45% or +80% all but impossible, so a jump
-// that size means the series sits on two price bases and nothing computed across it can be trusted.
-const jumpy = (from, to) => from > 0 && to > 0 && (to / from < 0.55 || to / from > 1.8);
+// NSE's opening auction keeps a price within 20% of the last close, so a wider gap overnight means the shares changed,
+// not the market's mind. In six years of Nifty 500 prices each one was a demerger Moneycontrol doesn't adjust for
+// (Triveni and HEG in 2026), a bonus or split it was late with, or a very large dividend. A change can also surface during
+// the day, when the first trades are still at the old price (Vedanta, April 2026): then only a halving or a near
+// doubling is taken for one, and only the day's close is on the new basis. Gives that day and the new price over
+// the old one, or null on an ordinary day.
+function changedShares(before, x) {
+  const [open, close] = [x.o / before.c, x.c / before.c];
+  if (x.o > 0 && (open < 0.79 || open > 1.21)) return { day: x, by: open };
+  if (close < 0.55 || close > 1.8) return { day: { ...x, o: x.c, h: x.c, l: x.c }, by: close };
+  return null;
+}
+
+// Candles on today's price basis. Everything before a change to the shares is scaled to it, as data vendors do, so that
+// momentum, averages and highs run straight through; what came before a suspension of over a month is dropped.
+// `since` counts the candles after the latest change (null when there was none).
+export function onOneBasis(candles) {
+  const out = [];
+  let by = 1;
+  let since = null;
+  for (let i = candles.length - 1; i >= 0; i -= 1) {
+    const before = candles[i - 1];
+    const resumed = before && candles[i].t - before.t > 30 * DAY;
+    const change = before && !resumed ? changedShares(before, candles[i]) : null;
+    const { t, o, h, l, c, v } = change ? change.day : candles[i];
+    out.push({ t, o: o * by, h: h * by, l: l * by, c: c * by, v: v / by });
+    if (change) {
+      by *= change.by;
+      since = since ?? out.length - 1;
+    }
+    if (resumed) break;
+  }
+  return { candles: out.reverse(), since };
+}
+
+// Weekly candles out of daily ones, for a stock whose own weekly history straddles two price bases.
+export const weeksOf = (days) =>
+  Object.values(
+    days.reduce((weeks, x) => {
+      const monday = Math.floor((dayNo(x.t) + 3) / 7);
+      const w = weeks[monday];
+      weeks[monday] = w ? { ...w, h: Math.max(w.h, x.h), l: Math.min(w.l, x.l), c: x.c, v: w.v + x.v } : x;
+      return weeks;
+    }, {})
+  );
+
+// `days` and the finished sessions `c`, on one price basis; `rebased` is the date of the latest change to the shares.
+export function cleanCandles(candles, now = Date.now()) {
+  const { days: raw, live } = sessions(candles, now);
+  const { candles: days, since } = onOneBasis(raw);
+  return { days, c: live ? days.slice(0, -1) : days, since, rebased: since == null ? null : istDate(days[days.length - 1 - since].t) };
+}
 const tidy = (object) =>
   Object.fromEntries(
     Object.entries(object).map(([key, value]) => [key, typeof value === "number" ? (Number.isFinite(value) ? Number(value.toFixed(3)) : null) : value])
   );
 
-// Everything the scores need, small enough to cache for 500 stocks. Null when history is too short.
+// Everything the scores need, small enough to cache for 500 stocks. A stock with under 60 sessions behind it only gets
+// its price (`young`); null means there are no prices at all.
 export function stockMetrics(candles, now = Date.now()) {
-  const { days, closed: c } = sessions(candles, now);
+  const { days, c, since, rebased } = cleanCandles(candles, now);
   const n = c.length;
-  if (n < 60) return null;
+  const live = days[days.length - 1];
+  if (!live) return null;
+  const latest = {
+    session: istDate((c[n - 1] || live).t),
+    n,
+    glitch: since != null && since < 5, // in its first week a change to the shares can't be told from a data error
+    rebased,
+    ltp: live.c, // may be today's still-moving price
+    day: istDate(live.t), // the day that price belongs to
+    dayChange: since === 0 ? null : change(live.c, days[days.length - 2]?.c),
+  };
+  if (n < 60) return tidy({ ...latest, price: (c[n - 1] || live).c, young: true });
   const closes = c.map((x) => x.c);
   const price = closes[n - 1];
   const at = (series, back = 0) => series[n - 1 - back] ?? null;
@@ -174,17 +291,10 @@ export function stockMetrics(candles, now = Date.now()) {
   });
   const aboveLong = c.map((x, i) => (s200[i] == null ? null : x.c > s200[i])).slice(-252).filter((v) => v != null);
   const months = Array.from({ length: 12 }, (_, k) => [back(21 * k), back(21 * (k + 1))]).filter(([, start]) => start != null);
-  const live = days[days.length - 1];
-  const before = days[days.length - 2];
-  const liveJump = jumpy(before.c, live.c);
 
   return tidy({
-    session: istDate(c[n - 1].t),
-    n,
-    glitch: liveJump || closes.some((x, i) => i > 0 && jumpy(closes[i - 1], x)),
+    ...latest,
     price,
-    ltp: live.c, // may be today's still-moving price
-    dayChange: liveJump ? null : change(live.c, before.c),
     r5: change(price, back(5)),
     r21: change(price, back(21)),
     r63: change(price, back(63)),
@@ -216,13 +326,26 @@ export function stockMetrics(candles, now = Date.now()) {
   });
 }
 
-// Percentile of a metric across the scanned universe: rank("r63", 12.4) → 0..100, or null when too
-// few stocks are loaded to rank against.
-export function ranker(rows, fields = ["r63", "r126", "r12_1", "vol"]) {
-  const sorted = Object.fromEntries(fields.map((field) => [field, rows.map((row) => row[field]).filter((v) => v != null).sort((a, b) => a - b)]));
-  return (field, value) => {
-    const list = sorted[field];
-    if (value == null || !list || list.length < 20) return null;
+// The readings the scores rank a stock on. `typical` holds the 2nd, 10th, 25th, 50th, 75th, 90th and 98th
+// percentile of each over every Nifty 500 member and week from December 2020 to December 2026.
+const FACTORS = {
+  momentum: { of: (m) => (m.r12_1 == null || !m.vol ? null : m.r12_1 / m.vol), typical: [-1.13, -0.7, -0.26, 0.42, 1.31, 2.32, 4.13] },
+  trend: { of: (m) => m.slope200, typical: [-5.15, -2.71, -0.94, 1.18, 3.56, 6.15, 10.39] },
+  high: { of: (m) => m.fromHigh, typical: [-51.97, -37.88, -27.24, -16.46, -8.15, -3.62, -1.02] },
+  week: { of: (m) => m.r5, typical: [-9.88, -5.4, -2.56, 0.09, 2.95, 6.38, 12.99] },
+  swing: { of: (m) => m.vol, typical: [19.75, 24.31, 28.86, 35.08, 42.57, 50.13, 61.15] },
+};
+const TYPICAL = [2, 10, 25, 50, 75, 90, 98];
+
+// Percentile of a stock on one factor across the scanned universe: rank("momentum", m) → 0..100. With
+// too few stocks loaded to rank against it falls back on the typical spread above.
+export function ranker(rows = []) {
+  const sorted = Object.fromEntries(Object.entries(FACTORS).map(([key, { of }]) => [key, rows.map(of).filter((v) => v != null).sort((a, b) => a - b)]));
+  return (key, m) => {
+    const value = FACTORS[key].of(m);
+    const list = sorted[key];
+    if (value == null) return null;
+    if (list.length < 100) return curve(value, FACTORS[key].typical.map((x, i) => [x, TYPICAL[i]]));
     let low = 0;
     let high = list.length;
     while (low < high) {
@@ -250,7 +373,7 @@ const curve = (x, points) => {
 
 // A part with no data drops out of the weighted score instead of dragging it to the middle.
 const part = (label, weight, score, detail) => ({ label, weight: score == null ? 0 : weight, score: score == null ? 50 : clamp(score), detail });
-const setupLabel = (score) => (score >= 75 ? "Strong setup" : score >= 62 ? "Good setup" : score >= 50 ? "Fair" : score >= 38 ? "Weak" : "Poor");
+const setupLabel = (score) => (score >= 80 ? "Strong" : score >= 65 ? "Good" : score >= 50 ? "Fair" : score >= 30 ? "Weak" : "Failing");
 const outlook = (parts) => {
   const score = weigh(parts);
   return { score, label: setupLabel(score), parts };
@@ -271,135 +394,75 @@ function catalystScore(items, now) {
   return 50 + 12 * fresh.reduce((sum, item) => sum + (TONE_SIGN[item.tone] || 0) * (item.weight || 1) * recency(item.date, now), 0);
 }
 
+// How long each horizon looks ahead, in sessions, and how many average daily ranges (ATR) its stop sits
+// below the 20-day high. The stops and the three ingredients were picked by replaying the rules over every
+// Nifty 500 member, week by week, from December 2020 (see TESTED).
 export const HORIZONS = [
   {
     key: "near",
     title: "Near term",
     span: "Days to 3 weeks",
     sessions: 15,
-    method: "Momentum that is breaking out on rising volume, with room left before it is stretched, plus fresh filings, deals and headlines.",
+    stop: 5,
+    method: "Strength (12-month momentum for its swings, a rising 200-day average, closeness to the 52-week high), tilted to stocks that rested this week instead of spiking, plus fresh filings, deals and headlines.",
   },
   {
     key: "mid",
     title: "Mid term",
     span: "1 to 6 months",
     sessions: 63,
-    method: "Stocks out-running the rest of the Nifty 500 over 3 and 6 months, in a clean uptrend, near their highs and not far above the 50-day average.",
+    stop: 5,
+    method: "Strength against the whole Nifty 500: 12-month momentum for the size of its swings, how fast the 200-day average is rising, and how close it is to its 52-week high. One third each. This is the score the money plan trades on.",
   },
   {
     key: "far",
     title: "Far term",
     span: "1 year and beyond",
-    method: "Steady compounders by price alone: strong 12-month momentum, a year spent above the 200-day average, low volatility and shallow falls. Fundamentals are not in this score — check them before committing.",
+    sessions: 252,
+    stop: 8,
+    method: "The same strength, tilted to calmer stocks, which gave up a little return in testing for a much smoother ride. Fundamentals are not in this score: check them before committing.",
   },
 ];
 
-// { near, mid, far }, each { score, label, parts } (the shape the Outlook card draws) or null when
-// the stock's history is too short for that horizon.
-export function horizonScores(m, { rank = () => null, catalysts = [], now = Date.now() } = {}) {
-  if (m.glitch) return { near: null, mid: null, far: null }; // unadjusted split or bonus: no score beats a wrong one
-  const stretch = m.atr ? (m.price - m.ema20) / m.atr : null;
-  const gap = change(m.price, m.high20);
-  const volume = curve(m.volRatio, [[0.5, 30], [1, 50], [1.5, 75], [2.5, 95], [4, 100]]);
+// How the rules did when this file's own code was replayed week by week over every stock that was in the
+// Nifty 500 at the time (so not only today's survivors): buys and sells at the next open, with charges, tax
+// and 0.1% slippage. Each `plans` row is a yearly return and deepest fall in %, the middle of 24 runs that
+// each hid 30% of the stocks; `range` spans the middle 80% of them. `picks` is the average lead of the top
+// 12 over the average stock across the horizon, and the share of weeks they led. Refresh if the rules change.
+export const TESTED = {
+  from: "December 2020",
+  to: "December 2026",
+  plans: [
+    { key: "short", label: "This plan, short-term style", yearly: 29.0, range: [26.4, 34.0], fall: -31, years: [80, 8, 55, 38, -11, 22] },
+    { key: "long", label: "This plan, long-term style", yearly: 24.5, range: [21.3, 26.7], fall: -25, years: [68, -5, 37, 37, 5, 15] },
+    { key: "equal", label: "Every Nifty 500 stock, equal amounts", yearly: 18.0, fall: -24, years: [46, 4, 40, 21, 0, 0] },
+    { key: "nifty", label: "Nifty 50", yearly: 11.3, fall: -16, years: [23, 6, 19, 9, 11, -2] },
+  ],
+  years: [2021, 2022, 2023, 2024, 2025, 2026],
+  picks: { near: { lead: 0.7, ahead: 58 }, mid: { lead: 3.0, ahead: 65 }, far: { lead: 4.6, ahead: 62 } },
+};
+
+// { near, mid, far }, each { score, label, parts } (the shape the Outlook card draws), or null for all
+// three when there is under a year of clean history to rank. A score is a percentile: 80 means stronger
+// than about 80% of the market on the parts listed.
+export function horizonScores(m, { rank = ranker(), catalysts = [], now = Date.now() } = {}) {
+  const at = (key) => rank(key, m);
+  // The shares changed within the week: no score beats a wrong one.
+  if (m.glitch || at("momentum") == null || at("trend") == null) return { near: null, mid: null, far: null };
+  const beats = (key) => `beats ${Math.round(at(key))}% of the market`;
+  const strength = [
+    part("Momentum", 1 / 3, at("momentum"), `${formatPercent(m.r12_1)} over 12 months, skipping the latest · for its swings, ${beats("momentum")}`),
+    part("Long trend", 1 / 3, at("trend"), `200-day average ${m.slope200 >= 0 ? "rising" : "falling"} ${Math.abs(m.slope200).toFixed(1)}% a month · ${beats("trend")}`),
+    part("52-week high", 1 / 3, at("high"), `${m.fromHigh > -0.5 ? "At its 52-week high" : `${(-m.fromHigh).toFixed(1)}% below its 52-week high`} · ${beats("high")}`),
+  ];
   const fresh = catalysts.filter((item) => recency(item.date, now) > 0);
-
-  const near = outlook([
-    part(
-      "Momentum",
-      0.25,
-      0.6 * curve(m.rsi, [[30, 15], [45, 35], [50, 50], [60, 90], [68, 100], [75, 70], [85, 30]]) + 0.4 * (m.macdUp ? (m.macdRising ? 100 : 60) : m.macdRising ? 55 : 15),
-      `RSI ${m.rsi.toFixed(0)} · MACD ${m.macdUp ? "positive" : "negative"} and ${m.macdRising ? "rising" : "fading"}`
-    ),
-    part("Breakout", 0.2, curve(gap, [[-10, 10], [-5, 35], [-2, 60], [0, 85], [1.5, 100]]), gap >= 0 ? "Closed at a new 20-day high" : `${(-gap).toFixed(1)}% below its 20-day high`),
-    part(
-      "Volume",
-      0.2,
-      volume == null ? null : m.upDay ? volume : 100 - volume,
-      volume == null ? "" : `${m.volRatio.toFixed(1)}× its usual volume on ${m.upDay ? "an up" : "a down"} day`
-    ),
-    part(
-      "Trend",
-      0.15,
-      (m.price > m.ema20 ? 35 : 0) + (m.ema20 > m.sma50 ? 35 : 0) + (m.slope50 > 0 ? 30 : 0),
-      `${m.price > m.ema20 ? "Above" : "Below"} the 20-day EMA · 50-day average ${m.slope50 > 0 ? "rising" : "falling"}`
-    ),
-    part(
-      "Room to run",
-      0.1,
-      curve(stretch, [[-1, 40], [0, 70], [1, 100], [2.5, 80], [4, 40], [6, 10]]),
-      stretch == null ? "" : `${Math.abs(stretch).toFixed(1)} ATR ${stretch >= 0 ? "above" : "below"} the 20-day EMA${stretch > 3 ? " — stretched" : ""}`
-    ),
+  const near = [
+    ...strength,
+    part("Not chased", 1 / 6, 100 - at("week"), `${formatPercent(m.r5)} this week, ${m.r5 > 5 ? "a spike that often gives some back" : m.r5 < -5 ? "a dip inside its trend" : "no spike to chase"}`),
     part("Catalysts", 0.1, catalystScore(catalysts, now), fresh.length ? `${fresh.length} recent · ${fresh[0].title}` : ""),
-  ]);
-
-  const ranks = [rank("r63", m.r63), rank("r126", m.r126)].filter((v) => v != null);
-  const strength = ranks.length ? ranks.reduce((a, b) => a + b, 0) / ranks.length : null;
-  const fromAverage = change(m.price, m.sma50);
-  const mid =
-    m.sma200 == null
-      ? null
-      : outlook([
-          part(
-            "Relative strength",
-            0.3,
-            strength ?? curve(m.r126, [[-30, 5], [-10, 30], [0, 45], [15, 70], [40, 95]]),
-            `3M ${formatPercent(m.r63)} · 6M ${formatPercent(m.r126)}${strength == null ? "" : ` · beats ${Math.round(strength)}% of the Nifty 500`}`
-          ),
-          part(
-            "Trend structure",
-            0.25,
-            (m.price > m.sma50 ? 30 : 0) + (m.sma50 > m.sma200 ? 30 : 0) + (m.slope50 > 0 ? 20 : 0) + (m.slope200 > 0 ? 20 : 0),
-            `${m.price > m.sma50 ? "Above" : "Below"} the 50-day average · 50-day ${m.sma50 > m.sma200 ? "above" : "below"} the 200-day`
-          ),
-          part(
-            "Trend strength",
-            0.15,
-            m.adx == null ? null : curve(m.adx, m.diUp ? [[10, 40], [20, 60], [30, 85], [45, 100]] : [[10, 55], [20, 40], [30, 20], [45, 5]]),
-            m.adx == null ? "" : `ADX ${m.adx.toFixed(0)} · ${m.diUp ? "buyers" : "sellers"} in control`
-          ),
-          part(
-            "52-week high",
-            0.15,
-            curve(m.fromHigh, [[-50, 5], [-30, 25], [-15, 60], [-7, 85], [-2, 100]]),
-            m.fromHigh > -0.5 ? "At its 52-week high" : `${(-m.fromHigh).toFixed(1)}% below its 52-week high`
-          ),
-          part(
-            "Entry point",
-            0.15,
-            curve(fromAverage, [[-10, 15], [-3, 45], [0, 85], [4, 100], [10, 80], [18, 45], [30, 15]]),
-            `${formatPercent(fromAverage)} from the 50-day average${fromAverage > 18 ? " — extended" : ""}`
-          ),
-        ]);
-
-  const momentumRank = rank("r12_1", m.r12_1);
-  const volRank = rank("vol", m.vol);
-  const far =
-    m.r12_1 == null || m.aboveShare == null
-      ? null
-      : outlook([
-          part(
-            "12-month momentum",
-            0.25,
-            momentumRank ?? curve(m.r12_1, [[-30, 5], [0, 40], [15, 65], [40, 90], [80, 100]]),
-            `${formatPercent(m.r12_1)} over 12 months, skipping the latest${momentumRank == null ? "" : ` · beats ${Math.round(momentumRank)}% of the Nifty 500`}`
-          ),
-          part(
-            "Trend persistence",
-            0.25,
-            0.75 * curve(m.aboveShare, [[0.2, 10], [0.5, 40], [0.7, 70], [0.9, 100]]) + (m.slope200 > 0 ? 25 : 0),
-            `Above its 200-day average ${Math.round(m.aboveShare * 100)}% of the past year · average ${m.slope200 > 0 ? "rising" : "falling"}`
-          ),
-          part(
-            "Stability",
-            0.2,
-            volRank == null ? curve(m.vol, [[18, 100], [28, 75], [40, 45], [60, 15]]) : 100 - volRank,
-            `${m.vol.toFixed(0)}% annualised volatility${volRank == null ? "" : ` · calmer than ${Math.round(100 - volRank)}% of the Nifty 500`}`
-          ),
-          part("Drawdown", 0.15, curve(m.maxDD, [[-70, 0], [-50, 20], [-35, 50], [-25, 75], [-15, 100]]), `Deepest fall in two years: ${m.maxDD.toFixed(0)}%`),
-          part("Consistency", 0.15, curve(m.upShare * 12, [[3, 10], [5, 35], [6, 50], [8, 80], [10, 100]]), `${Math.round(m.upShare * 12)} of the last 12 months closed higher`),
-        ]);
-
-  return { near, mid, far };
+  ];
+  const far = [...strength, part("Calm", 1 / 6, 100 - at("swing"), `${m.vol.toFixed(0)}% annualised volatility · calmer than ${Math.round(100 - at("swing"))}% of the market`)];
+  return { near: outlook(near), mid: outlook(strength), far: outlook(far) };
 }
 
 // The backdrop every pick sits in: the Nifty 50's own technical rating and how much of the scanned
@@ -408,14 +471,14 @@ export function marketMood(stocks, nifty = [], now = Date.now()) {
   const { days, closed } = sessions(nifty, now);
   const last = days[days.length - 1];
   const close = (back) => closed[closed.length - 1 - back]?.c;
-  const share = (test) => (stocks.length ? Math.round((stocks.filter(test).length / stocks.length) * 100) : null);
+  const share = (test, of = stocks) => (of.length ? Math.round((of.filter(test).length / of.length) * 100) : null);
   const mood = {
     nifty: last?.c ?? null,
     niftyChange: change(last?.c, days[days.length - 2]?.c),
     rating: technicalSummary(days)?.rating ?? null,
     r21: change(close(0), close(21)),
     r63: change(close(0), close(63)),
-    above200: share(({ m }) => m.sma200 != null && m.price > m.sma200),
+    above200: share(({ m }) => m.price > m.sma200, stocks.filter(({ m }) => m.sma200 != null)), // recent listings have no 200-day average
     above50: share(({ m }) => m.price > m.sma50),
     advancing: share(({ m }) => m.dayChange > 0),
     scanned: stocks.length,
@@ -430,103 +493,131 @@ export function marketMood(stocks, nifty = [], now = Date.now()) {
   return mood;
 }
 
-// A buy list wants liquid stocks already trending on the horizon's own average; the rest is noise.
-const ELIGIBLE = {
-  near: (m) => m.price > m.sma50,
-  mid: (m) => m.price > m.sma200,
-  far: (m) => m.price > m.sma200,
+// Serious bad news in the last five days: a grave filing (weight 3), or two grave headlines (2 each). Tax orders,
+// departures and "shares fall" headlines (1 each) don't count, however many: the price rules already see a fall.
+const badNews = (catalysts, now) => {
+  const grave = catalysts.filter((item) => item.tone === "bearish" && item.weight >= 2 && item.type !== "deal" && recency(item.date, now) >= 0.6).sort((a, b) => b.weight - a.weight);
+  return grave.reduce((sum, item) => sum + item.weight, 0) >= 3 ? grave[0] : null;
 };
 
-export function topPicks(stocks, key, limit = 10) {
-  return stocks
-    .filter(({ m, scores }) => scores[key] && scores[key].score >= 60 && m.turnoverCr >= 5 && ELIGIBLE[key](m))
-    .sort((a, b) => b.scores[key].score - a.scores[key].score)
-    .slice(0, limit);
+// A one-day fall far outside the stock's usual swing. In testing these kept sliding for about three weeks.
+const crashed = (m) => m.dayChange != null && m.dayChange < -Math.max(5, 2.5 * m.sd30);
+
+// NSE only takes prices in steps that grow with the price: 1 paisa under ₹250, ₹5 above ₹20,000. Levels are
+// rounded down to steps that fit all of them, so a stop can be typed into an order as it is shown.
+const onTick = (price) => {
+  const steps = price < 25 ? 100 : price < 250 ? 10 : price < 10000 ? 1 : 0.2; // per rupee
+  return Math.floor(price * steps + 1e-6) / steps;
+};
+
+// The chandelier stop: the 20-day high less five average daily ranges (eight for a long-term holding). It
+// ratchets up with new highs. The usual three were tested too: on strong stocks that only sold the dips.
+export const trailingStop = (m, style = "short") => onTick(Math.max(m.high20, m.price) - HORIZONS.find((h) => h.key === (style === "long" ? "far" : "mid")).stop * m.atr);
+
+// Why the rules wouldn't buy a stock now, or null when they would: they want strong, liquid stocks above their
+// 200-day average, still over their stop, not already far above the 50-day average, and without fresh bad news
+// or a crash in the latest session.
+export function whyNotBuy({ m, scores, catalysts = [] }, key, now = Date.now()) {
+  const score = scores[key]?.score;
+  if (score == null) return "it has no score yet";
+  if (score < 70) return `it scores ${score}, and a buy needs 70`;
+  if (!(m.turnoverCr >= 5)) return "it trades under ₹5 Cr a day, too thin to get out of quickly";
+  if (!(m.price > m.sma200)) return "it is below its 200-day average";
+  if (!(m.price > trailingStop(m))) return "it closed under its trailing stop";
+  if (crashed(m)) return "it crashed in the latest session";
+  if (badNews(catalysts, now)) return "there is serious bad news about it";
+  if (!(m.price < 1.2 * m.sma50)) return "it is over 20% above its 50-day average, too far to chase";
+  return null;
 }
 
-// Levels from the stock's own volatility: the target is a one-standard-deviation move over the
-// horizon, the stop two-thirds of that below (reward : risk = 1.5). Sizing, not prediction.
+export const topPicks = (stocks, key, limit = 10, now = Date.now()) =>
+  stocks
+    .filter((stock) => !whyNotBuy(stock, key, now))
+    .sort((a, b) => b.scores[key].score - a.scores[key].score)
+    .slice(0, limit);
+
+// Levels for a horizon. The stop is the same trailing stop that later says when to leave. `target` is a
+// good outcome, not a forecast or a place to sell: one standard deviation up over the horizon.
 export function tradePlan(m, key) {
   const horizon = HORIZONS.find((h) => h.key === key);
   const entry = m.ltp ?? m.price; // levels hang off the latest price, so they stay usable mid-session
-  if (!horizon.sessions) return { entry, add: m.sma50, review: m.sma200 };
-  const move = (m.sd30 / 100) * Math.sqrt(horizon.sessions);
-  const target = entry * Math.exp(move);
-  const stop = entry * Math.exp(-move / 1.5);
+  const target = onTick(entry * Math.exp((m.sd30 / 100) * Math.sqrt(horizon.sessions)));
+  const stop = onTick(Math.max(m.high20, m.price, entry) - horizon.stop * m.atr);
   return { entry, target, stop, reward: (target / entry - 1) * 100, risk: (1 - stop / entry) * 100 };
 }
 
 // Shares that risk 1% of the portfolio between entry and stop, capped at a 10% position.
 export function positionSize(plan, portfolioValue) {
-  if (!plan.stop || !(portfolioValue > 0)) return null;
+  if (!(plan.risk > 0) || !(portfolioValue > 0)) return null;
   const qty = Math.floor(Math.min((portfolioValue * 0.01) / (plan.entry - plan.stop), (portfolioValue * 0.1) / plan.entry));
   return qty > 0 ? { qty, amount: qty * plan.entry, risk: qty * (plan.entry - plan.stop) } : null;
 }
 
-// Chandelier stop: the 20-day high less three average daily ranges. It ratchets up with new highs and,
-// unlike a stop recomputed from today's price, doesn't slide down with a slow decline.
-export const trailingStop = (m) => Math.max(m.high20, m.price) - 3 * m.atr;
-
-// A holding judged as a trade of a few weeks: the trailing stop and near-term momentum decide.
-function shortVerdict(m, near, stretch) {
-  const stop = { level: trailingStop(m), levelLabel: "Trailing stop" };
-  const plan = { ...stop, target: tradePlan(m, "near").target };
-  if (m.price < stop.level) {
-    return { action: "Exit", tone: "down", reason: "Closed under its trailing stop (the 20-day high less three average daily ranges). The short-term move has run its course.", ...stop };
-  }
-  if (m.price < m.ema20 && m.price < m.sma50 && near < 40) {
-    return { action: "Exit", tone: "down", reason: `Below its 20- and 50-day averages with weak momentum (near-term score ${near}). As a short-term trade it is going the wrong way.`, ...stop };
-  }
-  if (m.rsi > 75 || stretch > 3 || m.r21 > 20) {
-    return { action: "Book partial", tone: "warn", reason: `Stretched: RSI ${m.rsi.toFixed(0)}, ${formatPercent(m.r21)} in a month, ${stretch.toFixed(1)} ATR above the 20-day EMA. Take some profit and trail the stop on the rest.`, ...plan };
-  }
-  if (m.price < m.ema20 || near < 45) {
-    return { action: "Weakening", tone: "warn", reason: `${m.price < m.ema20 ? "Slipped under its 20-day EMA" : "Momentum is fading"} (near-term score ${near}). Don't add; exit on a close under the trailing stop.`, ...plan };
-  }
-  if (near >= 60) {
-    return { action: "Ride the trend", tone: "up", reason: `Near-term trend intact (score ${near})${m.macdRising ? "" : ", though momentum is cooling"}. Hold while it closes above the trailing stop; the target is a one-standard-deviation move over three weeks.`, ...plan };
-  }
-  return { action: "Hold", tone: "neutral", reason: `No clear short-term signal (near-term score ${near}). Exit on a close under the trailing stop.`, ...plan };
+// What to do with a stock you already hold. `style` is "short" (weeks to months: leave once it is weaker
+// than half the market) or "long" (sit through more: a wider stop, and leave only when it is failing
+// outright). A crash or serious bad news turns the call into "Review now", which still sells (`sell`)
+// when the stock was weak to begin with: those kept falling, while strong ones tended to recover.
+export function holdingVerdict(m, scores, catalysts = [], now = Date.now(), style = "long") {
+  const trend = trendVerdict(m, scores, style);
+  const bad = badNews(catalysts, now);
+  if (!crashed(m) && !bad) return trend;
+  const sell = ["Exit", "Switch"].includes(trend.action);
+  const advice = sell
+    ? trend.reason
+    : m.glitch || m.young
+    ? ""
+    : "Don't add for now: strong stocks that fell like this slid a little further for two or three weeks before recovering. Sell if the news breaks your reason to own it, or on a close under the trailing stop.";
+  return {
+    ...trend,
+    action: "Review now",
+    tone: "down",
+    sell,
+    reason: [crashed(m) && `Down ${(-m.dayChange).toFixed(1)}% in the latest session, well outside its usual daily swing.`, bad && `${bad.kind}: ${bad.title}.`.replace(/([.!?])\.$/, "$1"), advice].filter(Boolean).join(" "),
+  };
 }
 
-// What to do with a stock you already hold. First rule that fires wins, worst news first. `style` is
-// "long" (trend on the mid and far horizons) or "short" (see shortVerdict).
-export function holdingVerdict(m, scores, catalysts = [], now = Date.now(), style = "long") {
-  const mid = scores.mid?.score;
-  const far = scores.far?.score;
-  const stretch = m.atr ? (m.price - m.ema20) / m.atr : 0;
-  // Scores wait for the session to close; these two don't. A fall far outside the stock's usual daily
-  // swing, or bad news with weight (one serious filing, or two or more negative headlines).
-  const bad = catalysts.filter((item) => item.tone === "bearish" && recency(item.date, now) >= 0.6).sort((a, b) => (b.weight || 1) - (a.weight || 1));
-  const shock = m.dayChange != null && m.dayChange < -Math.max(5, 2.5 * m.sd30);
-  if (shock || bad.reduce((sum, item) => sum + (item.weight || 1), 0) >= 2) {
-    const fall = shock ? `Down ${(-m.dayChange).toFixed(1)}% in the latest session, well outside its usual daily swing.` : "";
-    return { action: "Review now", tone: "down", reason: [fall, bad[0] && `${bad[0].kind}: ${bad[0].title}`].filter(Boolean).join(" ") };
-  }
+// The call from price alone. First rule that fires wins, worst news first.
+function trendVerdict(m, scores, style) {
   if (m.glitch) {
-    return { action: "Check data", tone: "neutral", reason: "The price history has a one-day jump too large to be real, which usually means a split or bonus the data feed hasn't adjusted for yet. Scores are withheld until it settles." };
+    return { action: "Check data", tone: "neutral", reason: "It opened over 20% from its last close within the past week, which means the shares themselves changed: a split, a bonus or a demerger. Check your share count and cost. Scores resume once five sessions have followed." };
   }
-  if (style === "short") return shortVerdict(m, scores.near.score, stretch);
-  if (m.sma200 != null && m.price < m.sma200 && m.slope200 < 0 && (mid ?? 50) < 40) {
-    return { action: "Exit watch", tone: "down", reason: "Below a falling 200-day average and weaker than most of the market. A bounce that fails under that average is the exit cue.", level: m.sma200, levelLabel: "200-day average" };
+  if (m.young) {
+    return { action: "Too new", tone: "neutral", reason: `Only ${m.n} session${m.n === 1 ? "" : "s"} of prices so far, and the rules need 60. They were never tested on new listings, so this one is your call.` };
   }
-  if (m.rsi > 78 || stretch > 4 || m.r21 > 30) {
-    return { action: "Book partial", tone: "warn", reason: `Stretched: RSI ${m.rsi.toFixed(0)}, ${formatPercent(m.r21)} in a month. Trim some or trail a stop under the 20-day EMA.`, level: m.ema20, levelLabel: "20-day EMA" };
+  const strength = scores.mid?.score;
+  const stop = { level: trailingStop(m, style), levelLabel: "Trailing stop" };
+  const stay = { ...stop, target: tradePlan(m, "mid").target };
+  if (m.price < stop.level) {
+    return { action: "Exit", tone: "down", reason: `Closed under its trailing stop (the 20-day high less ${style === "long" ? "eight" : "five"} average daily ranges). The trend you were riding has broken.`, ...stop };
   }
-  if (m.price < m.sma50 && scores.near.score < 40) {
-    return { action: "Weakening", tone: "warn", reason: "Lost the 50-day average with fading momentum. Tighten the stop and hold off adding.", level: m.sma50, levelLabel: "50-day average" };
+  if (strength == null) {
+    return m.price < m.sma50
+      ? { action: "Exit", tone: "down", reason: "Under a year of prices to rank it on, and it is below its 50-day average. Stocks in that state kept lagging in testing.", ...stop }
+      : { action: "Hold", tone: "neutral", reason: "Under a year of prices to rank it on. Fine while it holds above its 50-day average.", level: m.sma50, levelLabel: "50-day average" };
   }
-  if (mid >= 65 && (far ?? 60) >= 55) {
-    return { action: "Add on dips", tone: "up", reason: "Strong trend on the mid and far horizons. Pullbacks toward the 50-day average are the place to add.", level: m.sma50, levelLabel: "50-day average" };
+  const beats = `Strength ${strength}: ${strength < 50 ? `weaker than ${100 - strength}%` : `stronger than ${strength}%`} of the market`;
+  if (strength < 30) {
+    return { action: "Exit", tone: "down", reason: `${beats}. Stocks this weak went on trailing the average stock in both halves of the six-year test, so waiting for a recovery has not paid.`, ...stop };
   }
-  return { action: "Hold", tone: "neutral", reason: mid == null ? "Too little history for a trend call yet." : `Trend is ${scores.mid.label.toLowerCase()}. Nothing to act on.`, level: m.sma50, levelLabel: "50-day average" };
+  if (strength < 50) {
+    return style === "short"
+      ? { action: "Switch", tone: "warn", reason: `${beats}. It isn't broken, but the same money has done better in a stronger stock.`, ...stay }
+      : { action: "Weakening", tone: "warn", reason: `${beats}. Don't add; leave if it drops under 30 or closes under the trailing stop.`, ...stay };
+  }
+  if (m.r21 > 30) {
+    return { action: "Book partial", tone: "warn", reason: `Up ${m.r21.toFixed(0)}% in a month. Bank a third and let the rest run behind the trailing stop.`, ...stay };
+  }
+  if (strength >= 70) {
+    return { action: "Ride the trend", tone: "up", reason: `${beats}. Leave it alone while it closes above the trailing stop; there is no price at which strength alone is a reason to sell.`, ...stay };
+  }
+  return { action: "Hold", tone: "neutral", reason: `${beats}. Good enough to keep, not to add to.`, ...stay };
 }
 
 // Suitability notes for the three horizon cards of the technical report (same contract as horizonFit).
 export function stockFit(kind, { daily, coin: stock }) {
   if (kind === "medium") return horizonFit("medium", { daily, coin: stock });
   const m = stock.metrics;
-  if (!m) return { level: "fair", text: "Not enough price history to judge yet" };
+  if (!m || m.young) return { level: "fair", text: "Not enough price history to judge yet" };
   if (kind === "short") {
     const swing = (m.atr / m.price) * 100;
     if (m.turnoverCr < 5) return { level: "poor", text: `Thinly traded (about ₹${m.turnoverCr.toFixed(1)} Cr a day) — hard to exit quickly` };
@@ -569,13 +660,14 @@ export function parseDay(text, now = Date.now()) {
   return y > 1900 && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d && date.getTime() <= now + IST ? date.toISOString().slice(0, 10) : null;
 }
 
-// Stored holdings are user data from localStorage or a paste: keep only well-formed rows.
+// Stored holdings are user data from localStorage or a paste: keep only well-formed rows. Each row is one
+// buy (a lot), so a stock bought three times is three rows; tax and "since you bought" need them apart.
 export const cleanHoldings = (list) =>
   (Array.isArray(list) ? list : [])
     .map((h) => ({ symbol: String(h?.symbol || ""), qty: Number(h?.qty), avg: Number(h?.avg), date: parseDay(h?.date) || undefined }))
     .filter((h) => TICKER.test(h.symbol) && h.qty > 0 && h.avg >= 0);
 
-// Pasted holdings → [{ symbol, qty, avg, date? }]. Takes plain "SYMBOL, QTY, AVG[, DATE]" lines or a broker export
+// Pasted holdings → lots [{ symbol, qty, avg, date? }]. Takes plain "SYMBOL, QTY, AVG[, DATE]" lines or a broker export
 // with a header row (Zerodha, Groww, Upstox…): columns are found by name and the stock by ticker,
 // ISIN or company name. Rows it can't read come back in `skipped`.
 export function parseHoldings(text, index = nameIndex()) {
@@ -607,31 +699,56 @@ export function parseHoldings(text, index = nameIndex()) {
       skipped.push(cells.join(", "));
       return;
     }
-    const held = merged.get(symbol);
-    // Two lots of one stock: the earliest date, since the oldest shares are the first ones sold (FIFO).
-    const first = [held?.date, date].filter(Boolean).sort()[0];
-    merged.set(symbol, held ? { symbol, qty: held.qty + qty, avg: (held.qty * held.avg + qty * avg) / (held.qty + qty), date: first } : { symbol, qty, avg, date });
+    const key = `${symbol} ${date || ""}`; // buys on different days stay separate lots
+    const held = merged.get(key);
+    merged.set(key, held ? { symbol, qty: held.qty + qty, avg: (held.qty * held.avg + qty * avg) / (held.qty + qty), date } : { symbol, qty, avg, date });
   });
   return { holdings: [...merged.values()], skipped };
 }
 
+// Folds an import into the stored holdings. A broker export has no buy dates and gives one total per stock:
+// when that total still matches, nothing was traded and the stored buys, with their dates, are kept. `undated`
+// lists the stocks whose dated buys had to make way for a different total.
+export function mergeImport(holdings, incoming) {
+  const total = (list, symbol) => list.filter((h) => h.symbol === symbol).reduce((sum, h) => sum + h.qty, 0);
+  const symbols = [...new Set(incoming.map((h) => h.symbol))];
+  const bare = symbols.filter((symbol) => incoming.every((h) => h.symbol !== symbol || !h.date));
+  const same = bare.filter((symbol) => Math.abs(total(incoming, symbol) - total(holdings, symbol)) < 0.001);
+  return {
+    holdings: [...holdings.filter((h) => !symbols.includes(h.symbol) || same.includes(h.symbol)), ...incoming.filter((h) => !same.includes(h.symbol))],
+    undated: bare.filter((symbol) => !same.includes(symbol) && holdings.some((h) => h.symbol === symbol && h.date)),
+  };
+}
+
 export const holdingsCsv = (holdings) => ["Symbol,Quantity,Average price,Bought on", ...holdings.map((h) => `${h.symbol},${h.qty},${h.avg},${h.date || ""}`)].join("\n");
 
-// Per-holding lines and totals. Holdings whose price hasn't loaded are listed but left out of the sums.
-export function portfolioSummary(holdings, rows) {
-  const lines = holdings.map((h) => {
-    const m = rows[h.symbol];
-    const cost = h.qty * h.avg;
-    const value = m ? h.qty * m.ltp : null;
+// A stock's lots, oldest first, which is the order the depository and the tax office treat them as sold in
+// (FIFO). Lots with no buy date go before the dated ones.
+export const lotsOf = (holdings, symbol) => holdings.filter((h) => h.symbol === symbol).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+
+// One line per stock and the totals. Holdings whose price hasn't loaded are listed but left out of the sums.
+// `info` names a stock and its sector; the desk passes one that also knows holdings outside the Nifty 500.
+export function portfolioSummary(holdings, rows, info = stockInfo) {
+  const lines = [...new Set(holdings.map((h) => h.symbol))].map((symbol) => {
+    const m = rows[symbol];
+    const lots = lotsOf(holdings, symbol);
+    const sum = (of) => lots.reduce((total, lot) => total + of(lot), 0);
+    const qty = sum((lot) => lot.qty);
+    const cost = sum((lot) => lot.qty * lot.avg);
+    const value = m ? qty * m.ltp : null;
+    const yesterday = m && m.dayChange != null ? m.ltp / (1 + m.dayChange / 100) : null;
     return {
-      ...stockInfo(h.symbol),
-      ...h,
+      ...info(symbol),
       m,
+      lots,
+      qty,
+      avg: cost / qty,
       cost,
       value,
       pnl: m ? value - cost : null,
       pnlPct: m && cost > 0 ? (value / cost - 1) * 100 : null,
-      day: m && m.dayChange != null ? value - value / (1 + m.dayChange / 100) : null,
+      // Shares bought today only made (or lost) the move since they were bought.
+      day: yesterday == null ? null : sum((lot) => lot.qty * (m.ltp - (lot.date === m.day ? lot.avg : yesterday))),
     };
   });
   const priced = lines.filter((line) => line.m);
@@ -656,80 +773,256 @@ export function portfolioSummary(holdings, rows) {
   };
 }
 
-/* ---------- tax ---------- */
+// The splits and bonuses that went ex after `date`, and how many shares they turned one into.
+const splitsSince = (splits, date, now) => splits.filter((x) => x.date > date && x.date <= istDate(now));
+const grownSince = (...args) => splitsSince(...args).reduce((factor, x) => factor * x.factor, 1);
+
+// Checks a dated buy against what the stock traded at that day, on today's price basis, which a typed price often
+// isn't on. When there was a split or bonus since (`splits`, from fromActions) and undoing it brings the price closer to
+// that day's, `fix` has the shares and price it comes to now. When the shares changed some other way, `changed` is the date:
+// after a demerger part of the cost belongs to the new company. Otherwise only a price over 15% outside the day's
+// range is reported, because one average typed for several buys is always a little off.
+export function lotIssue(lot, candles, splits = [], now = Date.now()) {
+  if (!lot.date || !(lot.avg > 0) || !candles?.length) return null;
+  const { days, rebased } = cleanCandles(candles, now);
+  const day = days.find((candle) => istDate(candle.t) >= lot.date);
+  if (!day || istDate(days[0].t) > lot.date || day.t - Date.parse(lot.date) > 5 * DAY) return null;
+  const within = (slack) => lot.avg >= day.l * (1 - slack) && lot.avg <= day.h * (1 + slack);
+  const miss = (price) => Math.abs(Math.log(price / day.c));
+  const factor = grownSince(splits, lot.date, now);
+  const stale = factor !== 1 && !within(0.02) && miss(lot.avg / factor) < miss(lot.avg);
+  if (!stale && within(0.15)) return null;
+  return {
+    low: day.l,
+    high: day.h,
+    since: splitsSince(splits, lot.date, now),
+    changed: !stale && rebased > lot.date ? rebased : null,
+    fix: stale ? { ...lot, qty: Number((lot.qty * factor).toFixed(4)), avg: lot.avg / factor } : null,
+  };
+}
+
+// Dividends paid on shares still held, before tax: each went to whoever owned the stock before its ex-date, on
+// the shares they had then (amounts are as declared, so splits since are divided out). Undated buys count none.
+export function dividendsSince(lots, { dividends = [], splits = [] } = {}, now = Date.now()) {
+  const paid = (lot) => dividends.filter((d) => d.date > lot.date && d.date <= istDate(now)).reduce((sum, d) => sum + (d.amount * lot.qty) / grownSince(splits, d.date, now), 0);
+  return lots.reduce((sum, lot) => sum + (lot.date ? paid(lot) : 0), 0);
+}
+
+// What went ex-dividend on `day`. The share opens lower by that much, but the money is on its way to you.
+export const dividendsOn = (day, lots, { dividends = [] } = {}) =>
+  dividends.filter((d) => d.date === day).reduce((sum, d) => sum + d.amount * lots.reduce((qty, lot) => qty + (lot.date >= day ? 0 : lot.qty), 0), 0);
+
+/* ---------- charges and tax ---------- */
+
+// What a delivery order costs at NSE rates (December 2026): STT 0.1% each way, stamp duty 0.015% on buys,
+// exchange and SEBI fees, 18% GST on the fees, and a depository charge per stock sold.
+// ponytail: a flat ₹20 an order for brokerage, what most discount brokers charge (Zerodha: nothing).
+// Make it an input if someone pays a percentage.
+const BROKERAGE = 20;
+export function charges(side, amount) {
+  if (!(amount > 0)) return 0;
+  const fees = amount * (0.0000307 + 0.000001);
+  return amount * 0.001 + BROKERAGE + fees + 0.18 * (BROKERAGE + fees) + (side === "buy" ? amount * 0.00015 : 15.34);
+}
 
 // Listed shares, STT paid (rates unchanged by Budget 2026): a gain on shares held 12 months or less is
 // short-term, taxed at 20%; on a longer holding it is long-term, at 12.5% above ₹1.25 lakh of such gains
-// a year. Both carry 4% cess; surcharge is ignored. Update these when a Budget moves them.
-const TAX = { short: 0.2 * 1.04, long: 0.125 * 1.04 };
+// a year. Both carry 4% cess; surcharge is ignored, and so is the stepped-up cost of shares bought before
+// February 2018. Update these when a Budget moves them.
+const TAX = { short: 0.2, long: 0.125, free: 125000, cess: 1.04 };
 
-// Selling `qty` shares of a holding at `price` today: the gain, its tax, and when the holding turns
-// long-term (the day after its first anniversary). No buy date: taken as short-term, as a trader's is.
-export function saleTax({ avg, date }, qty, price, now = Date.now()) {
-  const gain = qty * (price - avg);
-  const [y, mo, d] = String(date || "").split("-").map(Number);
-  const longOn = date ? Date.UTC(y + 1, mo - 1, d + 1) - IST : null;
-  const term = longOn != null && now >= longOn ? "long" : "short";
-  const days = longOn != null && term === "short" ? Math.ceil((longOn - now) / DAY) : null;
-  return { gain, term, tax: Math.max(0, gain) * TAX[term], longOn, days, saving: days == null ? 0 : Math.max(0, gain) * (TAX.short - TAX.long), guessed: !date };
+// Tax on a year's net gains. A short-term loss is set off against both kinds, a long-term one only against
+// long-term gains (what is left of either carries forward eight years, which this leaves out).
+export function yearTax({ short = 0, long = 0 }) {
+  return TAX.cess * (TAX.short * Math.max(0, short) + TAX.long * Math.max(0, long + Math.min(0, short) - TAX.free));
+}
+
+// The tax year starts on 1 April: 2026 is April 2026 to March 2027.
+export function taxYear(now = Date.now()) {
+  const [year, month] = istDate(now).split("-").map(Number);
+  return month >= 4 ? year : year - 1;
+}
+
+// Gains booked so far this tax year: sales recorded on the desk plus the ones made elsewhere.
+export const yearGains = (trades, now = Date.now(), elsewhere = {}) =>
+  trades
+    .filter((trade) => trade.date >= `${taxYear(now)}-04-01`)
+    .reduce((sum, trade) => ({ short: sum.short + trade.short, long: sum.long + trade.long }), { short: elsewhere.short || 0, long: elsewhere.long || 0 });
+
+// When shares bought on "2025-08-26" turn long-term: the day after their first anniversary.
+export function longFrom(date) {
+  const [y, mo, d] = date.split("-").map(Number);
+  return Date.UTC(y + 1, mo - 1, d + 1) - IST;
+}
+
+// Selling `qty` shares of a holding at `price` today, oldest first: the short- and long-term gain, the tax
+// it adds to (or takes off) the year so far, and the next lot to turn long-term. A lot with no buy date is
+// taken as short-term, as a trader's is.
+export function saleTax({ lots }, qty, price, now = Date.now(), year = {}) {
+  let left = qty;
+  const parts = lots
+    .map((lot) => {
+      const sold = Math.min(left, lot.qty);
+      left -= sold;
+      const longOn = lot.date ? longFrom(lot.date) : null;
+      return { qty: sold, gain: sold * (price - lot.avg), longOn, term: longOn != null && now >= longOn ? "long" : "short", guessed: !lot.date };
+    })
+    .filter((part) => part.qty > 0);
+  const sum = (term) => parts.filter((part) => part.term === term).reduce((total, part) => total + part.gain, 0);
+  const [short, long] = [sum("short"), sum("long")];
+  const due = (s, l) => yearTax({ short: (year.short || 0) + s, long: (year.long || 0) + l });
+  const tax = due(short, long) - yearTax(year);
+  const next = parts.find((part) => part.term === "short" && part.longOn != null && part.gain !== 0);
+  const days = next ? Math.ceil((next.longOn - now) / DAY) : null;
+  const saving = next && next.gain > 0 ? Math.max(0, due(short, long) - due(short - next.gain, long + next.gain)) : 0;
+  return { gain: short + long, short, long, tax, days, longOn: next?.longOn ?? null, turning: next, saving, guessed: parts.some((part) => part.guessed) };
 }
 
 export function taxNote(t) {
-  if (t.gain < 0) {
-    const loss = `Books a ${t.term}-term loss of ${formatInr(-t.gain)}, which can be set off against ${t.term === "short" ? "any capital gains" : "long-term gains"} this year.`;
-    // A short-term loss offsets any gain; once it turns long-term it offsets long-term gains only.
-    return t.days != null && t.days <= 30 ? `${loss} It turns long-term on ${istDay(t.longOn)}: book it before then to keep it usable against any gain.` : loss;
-  }
-  if (t.term === "long") return `Long-term gain of ${formatInr(t.gain)}: about ${formatInr(t.tax)} in tax at 12.5% plus cess, less whatever is left of the ₹1.25 lakh yearly exemption.`;
+  const kinds = [
+    [t.short, "short-term"],
+    [t.long, "long-term"],
+  ]
+    .filter(([gain]) => Math.abs(gain) >= 1)
+    .map(([gain, term]) => `a ${term} ${gain > 0 ? "gain" : "loss"} of ${formatInr(Math.abs(gain))}`);
+  if (!kinds.length) return "No gain and no loss, so no tax.";
+  const effect = t.tax >= 1 ? `about ${formatInr(t.tax)} more tax this year` : t.tax <= -1 ? `about ${formatInr(-t.tax)} less tax this year` : "no extra tax this year";
+  const turning = t.days != null && t.days <= 60 && `${t.turning.qty.toLocaleString("en-IN")} of the shares turn long-term on ${istDay(t.longOn)}, ${t.days} day${t.days === 1 ? "" : "s"} away`;
   return [
-    `Short-term gain of ${formatInr(t.gain)}: about ${formatInr(t.tax)} in tax at 20% plus cess.`,
-    t.days != null && t.days <= 60 && `It turns long-term on ${istDay(t.longOn)}, ${t.days} day${t.days === 1 ? "" : "s"} away: waiting would save about ${formatInr(t.saving)}.`,
-    t.guessed && "No buy date given, so taken as short-term.",
+    `Books ${kinds.join(" and ")}: ${effect}.`,
+    turning && t.saving >= 1 && `${turning}: waiting would save about ${formatInr(t.saving)}.`,
+    // A short-term loss offsets any gain; once it turns long-term it offsets long-term gains only.
+    turning && t.turning.gain < 0 && `${turning}: book the loss before then to keep it usable against any gain.`,
+    t.guessed && "Shares with no buy date are taken as short-term.",
   ]
     .filter(Boolean)
     .join(" ");
 }
 
+// What is worth doing before the tax year closes on 31 March: losses whose sale would cut the tax already
+// run up, and long-term gains that fit in the unused yearly exemption. Shares sell oldest first, so each stock is
+// tried lot by lot and the best stopping point kept.
+export function taxMoves(lines, year = {}, now = Date.now()) {
+  const priced = lines.filter((line) => line.m && !line.m.glitch);
+  // Each loss is worth what it saves after the ones above it, so no two claim the same tax.
+  const cuts = (open, booked) => {
+    const best = open
+      .map((line) => {
+        let qty = 0;
+        return line.lots
+          .map((lot) => {
+            qty += lot.qty;
+            return { line, qty, ...saleTax(line, qty, line.m.ltp, now, booked) };
+          })
+          .sort((a, b) => a.tax - b.tax)[0];
+      })
+      .filter((move) => move.gain < 0 && move.tax <= -100)
+      .sort((a, b) => a.tax - b.tax)[0];
+    if (!best) return [];
+    return [best, ...cuts(open.filter((line) => line !== best.line), { short: (booked.short || 0) + best.short, long: (booked.long || 0) + best.long })];
+  };
+  const exemption = Math.max(0, TAX.free - Math.max(0, (year.long || 0) + Math.min(0, year.short || 0)));
+  let room = exemption;
+  const gains = [];
+  priced.forEach((line) => {
+    const aged = line.lots.filter((lot) => lot.date && now >= longFrom(lot.date));
+    if (!aged.length || line.lots[0] !== aged[0]) return; // shares with no date count as short-term and would go first
+    let qty = 0;
+    let gain = 0;
+    let best = { qty, gain };
+    for (const lot of aged) {
+      const each = line.m.ltp - lot.avg;
+      const take = each > 0 ? Math.min(lot.qty, Math.floor((room - gain) / each)) : lot.qty; // a losing lot in front has to go too
+      qty += take;
+      gain += take * each;
+      if (gain > best.gain) best = { qty, gain };
+      if (take < lot.qty) break;
+    }
+    if (best.gain < 1000) return;
+    room -= best.gain;
+    gains.push({ line, ...best });
+  });
+  return { losses: cuts(priced, year), gains, exemption };
+}
+
 /* ---------- money plan ---------- */
 
-// The order holdings are sold in when cash is needed: broken trades first, then failing ones, quiet
-// ones, stretched winners (a third of each is booked anyway) and the strongest last.
-const SELL_ORDER = { "Review now": 0, Exit: 0, "Exit watch": 0, Weakening: 1, Hold: 2, "Check data": 2, "Book partial": 3, "Ride the trend": 4, "Add on dips": 4 };
-// What the rules sell whatever the cash position, as a share of the holding. Bad news on its own
-// ("Review now") is a reason to read, not to sell: it goes anyway only once the price breaks its stop.
-const sellsAnyway = ({ verdict, m }) =>
-  verdict.action === "Exit" || (verdict.action === "Review now" && !m.glitch && m.price < trailingStop(m)) ? 1 : verdict.action === "Book partial" ? 1 / 3 : 0;
+// The order holdings are sold in when cash is needed: broken trades first, then weak ones, quiet ones,
+// surging winners (a third of each is booked anyway) and the strongest last.
+const SELL_ORDER = { "Review now": 0, Exit: 0, Switch: 1, Weakening: 1, Hold: 2, "Check data": 2, "Book partial": 3, "Ride the trend": 4 };
 
-// How much of the spare cash goes in today, from the market's breadth (the share of stocks above their
-// 200-day average): all of it in a broad uptrend, half in a mixed market, a quarter when breadth is weak.
-export const deployShare = (above200) => (above200 == null || above200 >= 60 ? 1 : above200 >= 40 ? 0.5 : 0.25);
+// How much of the spare cash goes in today. Holding cash back in a weak market cost return in testing without
+// cutting the falls much, so it is only halved when breadth is poor (under 40% of stocks above their
+// 200-day average), as insurance against the long bear market the test period doesn't contain.
+export const deployShare = (above200) => (above200 != null && above200 < 40 ? 0.5 : 1);
 
-// The day's orders. Sells: what the verdicts sell anyway, then whatever else raising `need` takes,
-// weakest first. Buys: the spare cash (`cash` plus what the sells free, less `need`) times `deploy`,
-// spread over `picks` in rank order with the desk's sizing rules: 1% of capital at risk to the stop,
+// The day's orders. Sells: what the verdicts and the concentration limit sell anyway, then whatever else
+// raising `need` takes, weakest first, counting what each sale really brings in after charges and tax.
+// Buys: the spare cash times `deploy`, spread over `picks` in rank order: 1% of capital at risk to the stop,
 // at most 10% of it in one stock and 40% in one sector, and nothing under 2% (not worth the charges).
-// Capital is the holdings plus cash in, less cash out.
-export function moneyPlan({ lines, picks = [], horizon = "near", cash = 0, need = 0, deploy = 1, now = Date.now() }) {
-  const held = lines
-    .filter((line) => line.m && line.verdict)
+// `trades` are the sales recorded so far; `elsewhere` holds gains booked outside the desk this tax year and
+// the tax already `paid`. Tax still owed on recorded sales stays out of the money the plan spends.
+export function moneyPlan({ lines, picks = [], cash = 0, need = 0, deploy = 1, style = "short", trades = [], elsewhere = {}, now = Date.now() }) {
+  const year = yearGains(trades, now, elsewhere);
+  const reserve = Math.max(0, yearTax(year) - yearTax(elsewhere) - (elsewhere.paid || 0));
+  const priced = lines.filter((line) => line.m && line.verdict);
+  const capital = priced.reduce((sum, line) => sum + line.qty * line.m.ltp, 0) + cash - need;
+  // No stock over a quarter of the money or, with little else to buy, one and a half even shares. Counting the picks
+  // keeps the line where it is once they are bought: otherwise three stocks become ten and the next plan cuts again.
+  const choices = new Set([...priced, ...picks].map((stock) => stock.symbol)).size;
+  const limit = Math.max(0.25, 1.5 / choices) * (capital + need); // today's money, before any is taken out
+  const booked = (symbol) => trades.some((trade) => trade.symbol === symbol && now - Date.parse(trade.date) < 21 * DAY);
+
+  // What the rules sell whatever the cash position. A switch needs something stronger to switch into, and
+  // waits when a lot is within a month of the lower tax rate.
+  const held = priced
     .map((line) => {
-      const share = sellsAnyway(line);
-      const base = share ? Math.min(line.qty, Math.max(1, Math.round(line.qty * share))) : 0;
-      return { line, rank: SELL_ORDER[line.verdict.action] ?? 2, trend: line.scores?.[horizon]?.score ?? 50, base, sell: base };
+      const { action } = line.verdict;
+      const { ltp, glitch } = line.m;
+      const t = saleTax(line, line.qty, ltp, now, year);
+      const wait = action === "Switch" && t.days != null && t.days <= 30 && t.saving > 0.01 * line.qty * ltp ? t : null;
+      let base = 0;
+      if (action === "Exit" || line.verdict.sell || (action === "Switch" && picks.length && !wait)) base = line.qty;
+      else if (action === "Book partial" && !booked(line.symbol)) base = Math.min(line.qty, Math.max(1, Math.round(line.qty / 3)));
+      const over = line.qty * ltp > limit && !glitch ? Math.min(line.qty, Math.ceil(line.qty - (0.8 * limit) / ltp)) : 0;
+      const trim = over > base;
+      base = Math.max(base, over);
+      return { line, rank: SELL_ORDER[action] ?? 2, trend: line.scores?.mid?.score ?? 50, base, sell: base, trim, wait };
     })
     .sort((a, b) => a.rank - b.rank || a.trend - b.trend);
+
   const worth = (h, qty) => qty * h.line.m.ltp;
-  let gap = need - cash - held.reduce((sum, h) => sum + worth(h, h.sell), 0);
+  // Cash the sales bring in once charges and the tax they add are set aside.
+  const raised = () => {
+    const gains = held.reduce(
+      (sum, h) => {
+        const t = h.sell ? saleTax(h.line, h.sell, h.line.m.ltp, now) : { short: 0, long: 0 };
+        return { short: sum.short + t.short, long: sum.long + t.long };
+      },
+      { short: 0, long: 0 }
+    );
+    const tax = yearTax({ short: year.short + gains.short, long: year.long + gains.long }) - yearTax(year);
+    const freed = held.reduce((sum, h) => sum + worth(h, h.sell), 0);
+    const fees = held.reduce((sum, h) => sum + charges("sell", worth(h, h.sell)), 0);
+    return { freed, fees, tax, net: freed - fees - Math.max(0, tax) };
+  };
+  const gap = () => need - (cash - reserve) - raised().net;
   held.forEach((h) => {
-    if (gap <= 0 || h.sell >= h.line.qty) return;
-    const qty = Math.min(h.line.qty - h.sell, Math.ceil(gap / h.line.m.ltp));
-    h.sell += qty;
-    gap -= worth(h, qty);
+    const slack = 0.005 * need; // a fill a few rupees off shouldn't ask for one more share
+    if (!(need > 0) || gap() <= slack || h.sell >= h.line.qty) return;
+    let low = Math.floor(h.sell) + 1;
+    let high = Math.ceil(h.line.qty);
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      h.sell = mid;
+      if (gap() <= 0) high = mid;
+      else low = mid + 1;
+    }
+    h.sell = Math.min(low, h.line.qty);
   });
 
-  const freed = held.reduce((sum, h) => sum + worth(h, h.sell), 0);
-  const spare = Math.max(0, cash + freed - need);
-  const capital = held.reduce((sum, h) => sum + worth(h, h.line.qty), 0) + cash - need;
+  const { freed, fees, tax, net } = raised();
+  const spare = Math.max(0, cash - reserve + net - need);
   const kept = (h) => worth(h, h.line.qty - h.sell);
   const bySector = new Map();
   held.forEach((h) => bySector.set(h.line.sector, (bySector.get(h.line.sector) || 0) + kept(h)));
@@ -738,35 +1031,83 @@ export function moneyPlan({ lines, picks = [], horizon = "near", cash = 0, need 
   const buys = [];
   picks.forEach((stock) => {
     const own = mine.get(stock.symbol);
-    if (own && (own.sell || own.rank < 2)) return; // never buy what is being sold or is failing
-    const plan = tradePlan(stock.m, horizon);
-    const room = Math.min(0.1 * capital - (own ? kept(own) : 0), 0.4 * capital - (bySector.get(stock.sector) || 0), budget);
-    const qty = Math.min(positionSize(plan, capital)?.qty || 0, Math.floor(room / plan.entry));
-    if (qty < 1 || qty * plan.entry < 0.02 * capital) return;
-    budget -= qty * plan.entry;
-    bySector.set(stock.sector, (bySector.get(stock.sector) || 0) + qty * plan.entry);
-    buys.push({ stock, qty, amount: qty * plan.entry, plan, add: Boolean(own) });
+    if (own && (own.sell || own.line.verdict.action !== "Ride the trend")) return; // only strong holdings are added to
+    const plan = tradePlan(stock.m, style === "long" ? "far" : "mid");
+    const room = Math.min(0.4 * capital - (bySector.get(stock.sector) || 0), budget - charges("buy", budget));
+    const qty = Math.min((positionSize(plan, capital)?.qty || 0) - (own ? own.line.qty : 0), Math.floor(room / plan.entry));
+    const amount = qty * plan.entry;
+    if (qty < 1 || amount < 0.02 * capital) return;
+    budget -= amount + charges("buy", amount);
+    bySector.set(stock.sector, (bySector.get(stock.sector) || 0) + amount);
+    buys.push({ stock, qty, amount, fees: charges("buy", amount), plan, add: Boolean(own) });
   });
 
   const sells = held
     .filter((h) => h.sell > 0)
-    .map(({ line, sell, base }) => ({ line, qty: sell, all: sell >= line.qty, amount: sell * line.m.ltp, base, forCash: sell > base, tax: saleTax(line, sell, line.m.ltp, now) }));
-  const spent = buys.reduce((sum, buy) => sum + buy.amount, 0);
+    .map(({ line, sell, base, trim }) => {
+      const amount = sell * line.m.ltp;
+      return { line, qty: sell, all: sell >= line.qty, amount, fees: charges("sell", amount), base, trim, forCash: sell > base, tax: saleTax(line, sell, line.m.ltp, now, year) };
+    });
+  const spent = buys.reduce((sum, buy) => sum + buy.amount + buy.fees, 0);
   const acted = new Set([...sells.map((sale) => sale.line.symbol), ...buys.map((buy) => buy.stock.symbol)]);
   return {
     sells,
     buys,
     holds: held.filter((h) => !acted.has(h.line.symbol)).map((h) => h.line),
+    waits: held.filter((h) => h.wait && !h.sell).map((h) => ({ line: h.line, tax: h.wait })),
     freed,
+    fees: fees + buys.reduce((sum, buy) => sum + buy.fees, 0),
+    tax,
+    reserve,
     spare,
     spent,
     idle: spare - spent,
-    short: Math.max(0, gap),
-    tax: sells.reduce((sum, sale) => sum + sale.tax.tax, 0),
+    short: need > 0 && gap() > 0.005 * need ? gap() : 0,
     capital,
+    limit,
     deploy,
   };
 }
+
+// What the orders do to the risk, as [now, once filled]: the loss if every stop is hit, and the largest holding.
+export function planRisk({ sells, buys }, lines, style = "short") {
+  const held = lines.filter((line) => line.m && line.verdict);
+  const left = (line) => line.qty - (sells.find((sale) => sale.line.symbol === line.symbol)?.qty || 0);
+  const added = (line) => buys.find((buy) => buy.stock.symbol === line.symbol)?.amount || 0;
+  const drop = ({ m }) => (m.glitch || m.young ? 0 : Math.max(0, m.ltp - trailingStop(m, style)));
+  const total = (list, amount) => list.reduce((sum, item) => sum + amount(item), 0);
+  return {
+    stops: [total(held, (line) => line.qty * drop(line)), total(held, (line) => left(line) * drop(line)) + total(buys, (buy) => buy.qty * (buy.plan.entry - buy.plan.stop))],
+    largest: [Math.max(0, ...held.map((line) => line.qty * line.m.ltp)), Math.max(0, ...held.map((line) => left(line) * line.m.ltp + added(line)), ...buys.map((buy) => buy.amount))],
+  };
+}
+
+// Writes a filled order into the book { holdings, trades, cash }. Sales take the oldest shares first and
+// leave a record of the gain for the tax year; cash moves by the amount and its charges.
+export function fillOrder({ holdings, trades, cash }, { side, symbol, qty, price, date }) {
+  const amount = qty * price;
+  const fees = charges(side, amount);
+  if (side === "buy") return { holdings: [...holdings, { symbol, qty, avg: price, date }], trades, cash: Math.max(0, cash - amount - fees) };
+  const lots = lotsOf(holdings, symbol);
+  const { short, long } = saleTax({ lots }, qty, price, Date.parse(date) + DAY / 2);
+  let left = qty;
+  const kept = lots.map((lot) => {
+    const sold = Math.min(left, lot.qty);
+    left -= sold;
+    return { ...lot, qty: Number((lot.qty - sold).toFixed(4)) };
+  });
+  return {
+    holdings: [...holdings.filter((h) => h.symbol !== symbol), ...kept.filter((lot) => lot.qty > 0)],
+    trades: [...trades, { symbol, date, qty, price, short, long, fees }],
+    cash: cash + amount - fees,
+  };
+}
+
+// Recorded sales are user data from localStorage or a backup: keep only well-formed rows.
+export const cleanTrades = (list) =>
+  (Array.isArray(list) ? list : [])
+    .map((t) => ({ symbol: String(t?.symbol || ""), date: parseDay(t?.date), qty: Number(t?.qty), price: Number(t?.price), short: Number(t?.short) || 0, long: Number(t?.long) || 0, fees: Number(t?.fees) || 0 }))
+    .filter((t) => TICKER.test(t.symbol) && t.date && t.qty > 0 && t.price >= 0);
 
 /* ---------- valuation snapshot ---------- */
 
@@ -779,5 +1120,26 @@ export const quoteId = (rows, symbol, isin) =>
 export function fromQuote(d) {
   if (!d) return null;
   const n = (value) => Number(value) || null;
-  return { pe: n(d.PECONS) ?? n(d.PE), industryPe: n(d.IND_PE), pb: n(d.PBCONS) ?? n(d.PB), dy: n(d.DY), mcapCr: n(d.MKTCAP), del5: n(d.AvgDelVolPer_5day), del20: n(d.AvgDelVolPer_20day) };
+  return { price: n(d.pricecurrent), name: d.SC_FULLNM || null, sector: d.main_sector || null, pe: n(d.PECONS) ?? n(d.PE), industryPe: n(d.IND_PE), pb: n(d.PBCONS) ?? n(d.PB), dy: n(d.DY), mcapCr: n(d.MKTCAP), del5: n(d.AvgDelVolPer_5day), del20: n(d.AvgDelVolPer_20day) };
+}
+
+// For a year after a demerger the feed's profits, book value and dividends still count the business that left,
+// so the ratios built on them are blanked.
+export const fairQuote = (quote, m, now = Date.now()) => (quote && m?.rebased && now - Date.parse(m.rebased) < 365 * DAY ? { ...quote, pe: null, pb: null, dy: null } : quote);
+
+// Moneycontrol's analyst poll, one-line read and strengths and weaknesses, as background beside the rules.
+// Its price-based remarks ("Below 200 DMA", "Near 52 Week Low") are dropped: the scores cover those.
+export function fromResearch({ rating, insight, strengths, weaknesses } = {}) {
+  const share = (...names) => (rating?.ratings || []).filter((row) => names.includes(row.name)).reduce((sum, row) => sum + (Number(row.value) || 0), 0);
+  const facts = (list) => (Array.isArray(list?.info) ? list.info : []).map(String).filter((text) => !/\bDMA\b|\bS?EMA\b|52.?week|year (low|high|break)|break(out|down)|bullish|bearish|momentum|volume|\bRSI\b|resistance|support|pivot|gain(er|ed)|price/i.test(text));
+  const analysts = Number(rating?.analystCount) || 0;
+  const [buy, sell] = [share("Buy", "Outperform"), share("Underperform", "Sell")];
+  const read = insight?.classification?.longDesc || null;
+  const result = {
+    poll: analysts ? { analysts, buy, hold: Math.max(0, Math.min(share("Hold"), 100 - buy - sell)), sell } : null,
+    read,
+    strengths: facts(strengths),
+    weaknesses: facts(weaknesses),
+  };
+  return result.poll || read || result.strengths.length || result.weaknesses.length ? result : null;
 }

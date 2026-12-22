@@ -1,20 +1,77 @@
-import React, { useState } from "react";
-import { Box, Button, Chip, Tooltip, Typography } from "@mui/material";
+import React, { useEffect, useState } from "react";
+import { Box, Button, Chip, Paper, TextField, Tooltip, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import CheckIcon from "@mui/icons-material/Check";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
+import { useResearch } from "../hooks/useStocks";
 import { tokens } from "../theme/theme";
-import { formatInr, formatPrice, safeUrl, timeAgo } from "../utils/formatters";
-import { HORIZONS, positionSize, tradePlan } from "../utils/stocks";
+import { formatInr, safeUrl, timeAgo } from "../utils/formatters";
+import { HORIZONS, positionSize, tradePlan, whyNotBuy } from "../utils/stocks";
 import { ToneChip } from "./NewsCard";
 import { biasColor } from "./Outlook";
+import { IconBadge, InfoTip } from "./ui";
 
 // Small pieces shared by the Indian-stocks desk and its per-stock page.
 
 export const TONE_COLOR = { up: tokens.up, down: tokens.down, warn: tokens.orange, neutral: tokens.muted };
 export const stockPath = (symbol) => `/money/${encodeURIComponent(symbol)}`;
-export const rupees = (value) => formatPrice(value, "₹");
+// A share price in Indian grouping; the whole-rupee levels (stops, targets) go without paise.
+export const rupees = (value) =>
+  value == null ? "—" : `₹${value.toLocaleString("en-IN", value >= 250 && Number.isInteger(value) ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+// Wide tables scroll sideways on a phone: the first column stays put, so the numbers keep their names.
+export const tableSx = {
+  "& td, & th": { px: 1, whiteSpace: "nowrap" },
+  "& td:first-of-type:not([colspan]), & th:first-of-type": { position: { xs: "sticky", md: "static" }, left: 0, zIndex: 1, bgcolor: { xs: tokens.surface, md: "transparent" } },
+};
+
+export function Tile({ icon, color = tokens.gold, label, value, hint, info, valueColor }) {
+  return (
+    <Paper variant="glass" sx={{ p: 2, height: "100%", minWidth: 0 }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
+        <IconBadge color={color} size={30}>
+          {icon}
+        </IconBadge>
+        <Typography variant="caption" color="text.secondary" fontWeight={700} sx={{ flex: 1, lineHeight: 1.3 }}>
+          {label}
+        </Typography>
+        {info && <InfoTip title={info} />}
+      </Box>
+      <Typography variant="h6" noWrap sx={{ color: valueColor }}>
+        {value}
+      </Typography>
+      {hint && (
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ lineHeight: 1.4 }}>
+          {hint}
+        </Typography>
+      )}
+    </Paper>
+  );
+}
+
+// Amounts typed as "1,50,000" or "₹ 200000"; what gets stored is plain rupees. Follows changes made
+// elsewhere, such as a recorded order moving the cash.
+const readRupees = (text) => Number(text.replace(/[₹,\s]/g, "")) || 0;
+export function MoneyField({ label, value, onChange, helper, negative = false }) {
+  const [text, setText] = useState(value ? String(value) : "");
+  useEffect(() => {
+    setText((current) => (readRupees(current) === (value || 0) ? current : value ? String(Math.round(value)) : ""));
+  }, [value]);
+  return (
+    <TextField
+      size="small"
+      label={label}
+      value={text}
+      onChange={(event) => {
+        setText(event.target.value);
+        onChange(readRupees(event.target.value));
+      }}
+      inputProps={{ inputMode: negative ? "text" : "decimal" }} // phone number pads have no minus key
+      helperText={readRupees(text) ? formatInr(readRupees(text)) : helper}
+    />
+  );
+}
 
 // Near / mid / far scores as three small badges.
 export function Scores({ scores }) {
@@ -146,14 +203,14 @@ export function StockLinks({ stock }) {
 export function Level({ label, value, hint, color = tokens.text }) {
   return (
     <Box sx={{ px: 1.25, py: 0.9, borderRadius: "10px", bgcolor: "rgba(148,163,184,0.06)", minWidth: 0 }}>
-      <Typography variant="caption" color="text.secondary" display="block" noWrap>
+      <Typography variant="caption" color="text.secondary" display="block" sx={{ lineHeight: 1.4 }}>
         {label}
       </Typography>
       <Typography variant="body2" fontWeight={800} sx={{ color }} noWrap>
         {value}
       </Typography>
       {hint && (
-        <Typography variant="caption" color="text.secondary" display="block" noWrap>
+        <Typography variant="caption" color="text.secondary" display="block" sx={{ lineHeight: 1.4 }}>
           {hint}
         </Typography>
       )}
@@ -161,7 +218,7 @@ export function Level({ label, value, hint, color = tokens.text }) {
   );
 }
 
-// A holding's P&L if it closes at its trailing stop, for short-term verdicts that keep the position open.
+// A holding's P&L if it closes at its trailing stop, for verdicts that keep the position open.
 export function StopPnl({ position, verdict }) {
   if (verdict.target == null || !(position?.qty > 0)) return null;
   return (
@@ -171,32 +228,92 @@ export function StopPnl({ position, verdict }) {
   );
 }
 
-// Entry, stop and target for a horizon (volatility-based), with a position size when the portfolio
-// has a value to risk 1% of. The far term has no stop: it gets the averages to add near and review under.
-export function Plan({ m, horizon, portfolioValue }) {
-  const plan = tradePlan(m, horizon);
+const GOOD_RUN = { near: "Good 3 weeks", mid: "Good quarter", far: "Good year" };
+
+// Entry, trailing stop and what a good run would look like over a horizon. The size to buy, allowing for the
+// shares already `held`, only shows for a stock the rules would buy.
+export function Plan({ stock, horizon, portfolioValue, held = 0 }) {
+  const plan = tradePlan(stock.m, horizon);
+  const no = whyNotBuy(stock, horizon);
   const size = positionSize(plan, portfolioValue);
-  if (!plan.stop) {
-    return (
-      <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1 }}>
-        <Level label="Add on dips near" value={rupees(plan.add)} hint="50-day average" color={tokens.up} />
-        <Level label="Review if it closes below" value={plan.review ? rupees(plan.review) : "—"} hint="200-day average" color={tokens.orange} />
-      </Box>
-    );
-  }
+  const shares = (qty) => `${qty.toLocaleString("en-IN")} share${qty === 1 ? "" : "s"}`;
   return (
     <Box>
       <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 1 }}>
-        <Level label="Entry near" value={rupees(plan.entry)} hint="latest price" />
-        <Level label="Stop" value={rupees(plan.stop)} hint={`−${plan.risk.toFixed(1)}%`} color={tokens.down} />
-        <Level label="Target" value={rupees(plan.target)} hint={`+${plan.reward.toFixed(1)}%`} color={tokens.up} />
+        <Level label={no ? "Price now" : "Entry near"} value={rupees(plan.entry)} hint="latest price" />
+        <Level label="Trailing stop" value={rupees(plan.stop)} hint={plan.risk > 0 ? `−${plan.risk.toFixed(1)}%` : "already under it"} color={tokens.down} />
+        <Level label={GOOD_RUN[horizon]} value={rupees(plan.target)} hint={`+${plan.reward.toFixed(0)}%`} color={tokens.up} />
       </Box>
-      {size && (
+      {(no || size) && (
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.75 }}>
-          Size: {size.qty.toLocaleString("en-IN")} share{size.qty === 1 ? "" : "s"} ({formatInr(size.amount)}), losing {formatInr(size.risk)} ({((size.risk / portfolioValue) * 100).toFixed(1)}% of
-          your portfolio) at the stop. Rule: at most 1% at risk and 10% in one stock.
+          {no ? (
+            <>Not a buy under these rules: {no}.</>
+          ) : held >= size.qty ? (
+            <>
+              No need to add: you hold {shares(held)}, and the rules buy up to {size.qty.toLocaleString("en-IN")} (at most 1% of your money at risk and 10% in one stock).
+            </>
+          ) : (
+            <>
+              Size: {shares(size.qty)} ({formatInr(size.amount)}){held > 0 && `, ${(size.qty - held).toLocaleString("en-IN")} more than you hold`}, losing {formatInr(size.risk)} (
+              {((size.risk / portfolioValue) * 100).toFixed(1)}% of your money) at the stop. Rule: at most 1% at risk and 10% in one stock.
+            </>
+          )}
         </Typography>
       )}
+    </Box>
+  );
+}
+
+// What analysts say and what Moneycontrol flags in the company's accounts and ownership. The scores never
+// look at any of this, so it is shown as the other side of the argument, not added to them.
+export function Research({ symbol }) {
+  const research = useResearch(symbol);
+  if (!research) {
+    return (
+      <Typography variant="body2" color="text.secondary">
+        {research === null ? "Moneycontrol has no analyst ratings or company notes for it." : "Loading analyst ratings and company notes…"}
+      </Typography>
+    );
+  }
+  const { poll, read, strengths, weaknesses } = research;
+  const list = (title, items, color) =>
+    items.length > 0 && (
+      <Box sx={{ minWidth: 0 }}>
+        <Typography variant="caption" color="text.secondary" fontWeight={700}>
+          {title}
+        </Typography>
+        {items.slice(0, 5).map((text) => (
+          <Box key={text} sx={{ display: "flex", gap: 1, alignItems: "baseline" }}>
+            <Box sx={{ width: 7, height: 7, borderRadius: "50%", flexShrink: 0, bgcolor: color, transform: "translateY(-1px)" }} />
+            <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
+              {text}
+            </Typography>
+          </Box>
+        ))}
+      </Box>
+    );
+  return (
+    <Box sx={{ display: "grid", gap: 1.25 }}>
+      {read && (
+        <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
+          <b>In short:</b> {read}
+        </Typography>
+      )}
+      {poll && (
+        <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
+          <b>
+            {poll.analysts} analyst{poll.analysts === 1 ? "" : "s"}:
+          </b>{" "}
+          {poll.buy}% say buy, {poll.hold}% hold, {poll.sell}% sell. Ratings lean towards buy, so few buys says more than many.
+        </Typography>
+      )}
+      <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr", sm: strengths.length && weaknesses.length ? "1fr 1fr" : "1fr" } }}>
+        {list("In its favour", strengths, tokens.up)}
+        {list("Against it", weaknesses, tokens.orange)}
+      </Box>
+      <Typography variant="caption" color="text.secondary">
+        From Moneycontrol. Not part of the scores.
+      </Typography>
     </Box>
   );
 }

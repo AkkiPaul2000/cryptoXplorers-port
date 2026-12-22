@@ -8,7 +8,7 @@ const SIZES = {
   lg: { box: 88, font: 22, name: "h4" },
 };
 
-function Logo({ size = "md", showName = true, compact = false }) {
+function Logo({ size = "md", showName = true, compact = false, money = false }) {
   const s = SIZES[size] || SIZES.md;
 
   return (
@@ -24,13 +24,13 @@ function Logo({ size = "md", showName = true, compact = false }) {
           color: tokens.ink,
           fontFamily: '"Space Grotesk", sans-serif',
           fontWeight: 700,
-          fontSize: s.font,
+          fontSize: money ? s.font * 1.7 : s.font,
           letterSpacing: "0.04em",
           flexShrink: 0,
           boxShadow: `0 0 0 1px rgba(255,255,255,0.12) inset, 0 8px ${s.box / 2}px -6px rgba(238,188,29,0.55)`,
         }}
       >
-        CRX
+        {money ? "₹" : "CRX"}
       </Box>
       {showName && (
         <Typography
@@ -42,7 +42,7 @@ function Logo({ size = "md", showName = true, compact = false }) {
             whiteSpace: "nowrap",
           }}
         >
-          Crypto
+          {money ? "Money" : "Crypto"}
           <Box component="span" sx={{ color: "primary.main" }}>
             Xplorers
           </Box>

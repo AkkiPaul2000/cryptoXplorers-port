@@ -483,3 +483,8 @@ kbd {
     transform: none;
   }
 }
+
+/* The browser's own calendar icon and picker, readable on the dark theme. */
+input[type="date"] {
+  color-scheme: dark;
+}

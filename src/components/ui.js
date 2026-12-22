@@ -100,7 +100,8 @@ export function CardTitle({ icon, color = tokens.gold, title, info, action }) {
       <IconBadge color={color} size={32}>
         {icon}
       </IconBadge>
-      <Typography variant="h6" sx={{ flex: "1 1 auto", fontSize: "1.1rem" }}>
+      {/* Leaves room for the icon and the info button, so on a phone the title wraps instead of pushing them away. */}
+      <Typography variant="h6" sx={{ flex: "1 1 auto", maxWidth: "calc(100% - 80px)", fontSize: "1.1rem" }}>
         {title}
       </Typography>
       {action}

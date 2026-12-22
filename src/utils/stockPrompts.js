@@ -19,11 +19,11 @@ const news = (items, limit = 3) =>
     .join("\n");
 
 const stockLine = ({ symbol, name, sector, cap, m, scores: s }) =>
-  `${symbol} | ${name} | ${sector}${cap ? `, ${CAPS[cap].toLowerCase()}` : ""} | 1M ${formatPercent(m.r21)}, 6M ${formatPercent(m.r126)}, 1Y ${formatPercent(m.r252)} | ${formatPercent(m.fromHigh)} from 52-week high | RSI ${m.rsi.toFixed(0)} | scores: ${scores(s)}`;
+  `${symbol} | ${name} | ${sector}${cap ? `, ${CAPS[cap].toLowerCase()}` : ""} | 1M ${formatPercent(m.r21)}, 6M ${formatPercent(m.r126)}, 1Y ${formatPercent(m.r252)} | ${formatPercent(m.fromHigh)} from 52-week high | RSI ${m.rsi == null ? "n/a" : m.rsi.toFixed(0)} | scores: ${scores(s)}`;
 
 const price = (value) => `₹${value.toFixed(2)}`;
 const verdictCell = ({ m, verdict }) =>
-  verdict.target == null ? verdict.action : `${verdict.action} (last ${price(m.ltp)}, trailing stop ${price(verdict.level)}, 3-week target ${price(verdict.target)})`;
+  verdict.level == null ? verdict.action : `${verdict.action} (last ${price(m.ltp)}, ${verdict.levelLabel.toLowerCase()} ${price(verdict.level)})`;
 
 const NEEDS = {
   long: `1. For each holding: the latest quarterly result (revenue, profit and margin against a year ago), any change in guidance, and a one-line thesis check: intact, weakening or broken.
@@ -32,10 +32,10 @@ const NEEDS = {
 4. Portfolio level: concentration, holdings that tend to fall together, sectors I am missing, and what a 10 to 15% market fall would likely do.
 5. A final table: Hold, Add, Trim or Exit for each stock, the price level or event that would change your mind, and the tax angle (short-term versus long-term capital gains at current Indian rates) wherever it changes the decision.`,
   short: `1. For each holding, the next two to eight weeks: scheduled events (results date, ex-dividend or record date, index changes, lock-in expiries), fresh news, and whether momentum and volume support staying in.
-2. Levels: where you would book profit and where you would get out, from recent support and resistance. Compare them with the rule-based trailing stop and target in the table.
+2. Levels: where you would book profit and where you would get out, from recent support and resistance. Compare them with the rule-based trailing stop in the table.
 3. Red flags: promoter pledging or stake sales, auditor or key-management exits, regulatory action, a jump in debt.
 4. Concentration: how much rides on my largest position and sector, and what a 5 to 10% gap down there would do to the whole portfolio.
-5. Tax: my positions are under 12 months old. For each gain, compare booking now (short-term capital gains) with holding past 12 months from purchase (long-term, with the annual exemption) at current Indian rates, and say when waiting is worth the price risk.
+5. Tax: most of my positions are under 12 months old. For each gain, compare booking now (short-term capital gains) with holding past 12 months from purchase (long-term, with the annual exemption) at current Indian rates, and say when waiting is worth the price risk.
 6. A final table: Book, Hold or Exit for each stock, the exit level, the profit-booking level, and the event or price that would change the call.`,
 };
 
@@ -53,10 +53,22 @@ Rule-based money plan: ${orders.length ? `${orders.join("; ")}.` : "no orders."}
 `;
 }
 
-export function portfolioPrompt({ lines, summary, mood, catalysts, style = "long", plan = null, budget = {} }) {
+// How the holdings have moved as one portfolio, as percentages.
+function riskSection(risk) {
+  const { bought } = risk;
+  return `
+RISK (today's holdings at today's weights over the past year)
+Volatility ${risk.vol.toFixed(0)}% a year (Nifty ${risk.marketVol.toFixed(0)}%), beta ${risk.beta.toFixed(2)}, deepest fall ${risk.drawdown.toFixed(0)}%, worst month ${risk.worst.month.toFixed(1)}%. The ${risk.holdings.length} stocks swing like ${risk.bets.toFixed(1)} unrelated ones.
+Biggest shares of the risk: ${risk.holdings.slice(0, 5).map((item) => `${item.symbol} ${item.risk.toFixed(0)}% (on ${item.weight.toFixed(0)}% of the money)`).join(", ")}.
+${risk.groups.length ? `Moving as one bet: ${risk.groups.map((group) => `${group.symbols.join(" + ")} (${group.weight.toFixed(0)}% of the money)`).join("; ")}.` : "No two holdings move closely enough to count as one bet."}${risk.pe ? ` Blended P/E ${risk.pe.toFixed(1)}.` : ""}${bought ? `\nSince I bought: ${formatPercent((bought.value / bought.cost - 1) * 100)}, against ${formatPercent((bought.index / bought.cost - 1) * 100)} for the same money in the Nifty 50 on the same days.` : ""}
+`;
+}
+
+export function portfolioPrompt({ lines, summary, mood, catalysts, style = "long", plan = null, budget = {}, risk = null, events = new Map() }) {
   const held = lines.filter((line) => line.m);
   const cash = plan && summary.value > 0 && (budget.cash > 0 || budget.need > 0 || plan.sells.length || plan.buys.length);
   const flags = held.flatMap((line) => (catalysts.get(line.symbol) || []).slice(0, 2).map((item) => `- ${line.symbol}: ${dated(item)}[${item.kind}, ${item.tone}] ${item.title}`));
+  const ahead = held.flatMap((line) => (events.get(line.symbol) || []).map((event) => `- ${line.symbol}: ${istDay(event.date)}, ${event.title}`));
   const intro = style === "short" ? "I trade for short-term profit: positions of a few weeks to a few months, not years. Review my portfolio below with that horizon." : "Review my portfolio below.";
   return `You are my equity research partner for Indian markets (NSE/BSE). Today is ${today()}. ${intro} ${RULES}
 
@@ -71,11 +83,11 @@ ${held
 
 Overall return ${formatPercent(summary.pnlPct)}. Sector mix: ${summary.sectors.map((s) => `${s.sector} ${s.weight.toFixed(s.weight < 1 ? 1 : 0)}%`).join(", ")}.
 Market backdrop: ${mood}
-${cash ? cashSection(summary, plan, budget) : ""}
+${risk ? riskSection(risk) : ""}${cash ? cashSection(summary, plan, budget) : ""}
 FILINGS, DEALS AND HEADLINES ON MY STOCKS (dated; check whether each is still news)
 ${flags.length ? flags.join("\n") : "- none picked up in the last few days"}
-
-The scores come from a price-and-volume rule engine (momentum, trend, relative strength, volatility). They know nothing about fundamentals, so treat them as a starting point and challenge them.
+${ahead.length ? `\nDATES AHEAD (as announced so far)\n${ahead.join("\n")}\n` : ""}
+The scores are percentiles against the Nifty 500 from prices alone (12-month momentum, the slope of the 200-day average, closeness to the 52-week high). They know nothing about fundamentals, so treat them as a starting point and challenge them.
 
 WHAT I NEED
 ${NEEDS[style]}${cash ? "\nLast: check my money plan. Is that the right order to sell in to raise the cash I need, and the right place for new money? Change it wherever fundamentals or coming events (results, ex-dates) argue otherwise." : ""}
@@ -152,16 +164,17 @@ Context from my price-and-volume screen: ${stockLine({ ...stock, m, scores: s })
 Cover: governance and promoter track record, accounting quality (receivables, cash flow against reported profit, auditor changes, related-party dealings), debt and refinancing, customer or product concentration, competition and pricing power, regulatory exposure, and how stretched the valuation is against a realistic growth path. Finish with the three facts that would have to be true for the bulls to be right, and whether the evidence supports each one today.`;
 }
 
-export function ipoPrompt({ ipo, inputs, plan }) {
-  const { price, lot, gmp, subscription } = inputs;
+export function ipoPrompt({ ipo, plan }) {
+  const { high, low, lot, gmp, subscription, retail, qib } = ipo;
+  const times = [["retail", retail], ["institutions", qib]].filter(([, value]) => value != null).map(([label, value]) => `${label} ${value}×`);
   return `You are my equity research partner for Indian markets (NSE/BSE). Today is ${today()}. Analyse the ${ipo.name} IPO for me. ${RULES}
 
-WHAT I HAVE (read out of news headlines by pattern matching, so check every number against the RHP and the exchange)
+WHAT I HAVE (${ipo.official ? "from Moneycontrol's table of issues" : "read out of news headlines by pattern matching"}, so check every number against the RHP and the exchange)
 - Status: ${ipo.status.label}${ipo.sme ? " · SME issue" : ""}${ipo.ofs ? " · entirely an offer for sale" : ""}
-- Price: ${ipo.low && ipo.low !== ipo.high ? `band of ₹${ipo.low} to ₹${ipo.high}` : `₹${price}`}${ipo.sizeCr ? ` · issue size about ₹${ipo.sizeCr.toLocaleString("en-IN")} crore` : ""}
-- Lot size: ${lot ? `${lot} shares, about ₹${Math.round(lot * price).toLocaleString("en-IN")} a lot (may be my estimate)` : "unknown"}
-- Grey-market premium: ${gmp == null ? "unknown" : `${gmp}%`} · Subscription so far: ${subscription == null ? "unknown" : `${subscription}×`}
-- My rule-based read: ${plan.verdict.action}. ${plan.verdict.reason}
+- Price: ${low && low !== high ? `band of ₹${low} to ₹${high}` : `₹${high}`}${ipo.sizeCr ? ` · issue size about ₹${ipo.sizeCr.toLocaleString("en-IN")} crore` : ""}
+- Lot size: ${lot ? `${lot} shares, about ₹${Math.round(lot * high).toLocaleString("en-IN")} a lot` : "unknown"}
+- Subscription so far: ${subscription == null ? "unknown" : `${subscription}×`}${times.length ? ` (${times.join(", ")})` : ""} · Grey-market premium: ${gmp == null ? "unknown" : `${Number(gmp.toFixed(1))}% in the headlines`}
+- My rule's call, from how issues with this much demand opened over the last two years: ${plan.verdict.action}. ${plan.verdict.reason}
 
 RECENT HEADLINES
 ${ipo.items.length ? news(ipo.items, 5) : "   - none"}
@@ -170,7 +183,7 @@ WHAT I NEED
 1. The business in plain words, its 3-year revenue, profit and margin trend, and its return on capital.
 2. The issue itself: fresh money against offer for sale, who is selling and why, and what the fresh proceeds will fund.
 3. Valuation at the upper band (P/E, EV/EBITDA or P/B) against the closest listed peers. Is it priced to leave something on the table?
-4. Demand right now: subscription by category (QIB, NII, retail), the quality of the anchor book, and the current grey-market premium with its trend. Say how reliable each figure is.
+4. Demand right now: subscription by category (QIB, NII, retail) and the quality of the anchor book. Say how fresh and how reliable each figure is.
 5. The risks in the RHP that actually matter, and anything unusual in related-party dealings, litigation or auditor notes.
-6. Verdict: apply for listing gains, apply to hold, or skip. If apply: how many lots make sense for a retail applicant, the price at which you would sell on listing day, and the level below which you would get out instead of waiting.`;
+6. Verdict: apply and sell on listing day, apply to hold, or skip. Say where you disagree with my rule and why. If you would hold, give the price below which you would get out.`;
 }
