@@ -17,8 +17,10 @@ import {
 } from "@mui/material";
 import SearchIcon from "@mui/icons-material/Search";
 import NewspaperIcon from "@mui/icons-material/Newspaper";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { CryptoState } from "../CryptoContext";
+import { onMoneySite } from "../config/data";
 import { formatPrice } from "../utils/formatters";
 import CoinImage from "./CoinImage";
 import Logo from "./Logo";
@@ -132,8 +134,28 @@ function CoinSearch() {
   );
 }
 
+// Swaps between the two halves of the site. An icon on phones, with its name on wider screens.
+function SiteSwap({ money }) {
+  return (
+    <Button
+      component={Link}
+      to={money ? "/" : "/money"}
+      size="small"
+      variant="outlined"
+      aria-label={`Switch to ${money ? "CryptoXplorers" : "MoneyXplorers"}`}
+      sx={{ flexShrink: 0, minWidth: 0, px: { xs: 1, sm: 1.5 }, gap: 0.75, whiteSpace: "nowrap" }}
+    >
+      <SwapHorizIcon fontSize="small" />
+      <Box component="span" sx={{ display: { xs: "none", sm: "inline" } }}>
+        {money ? "Crypto" : "Money"}
+      </Box>
+    </Button>
+  );
+}
+
 function Header() {
   const { currency, setCurrency } = CryptoState();
+  const money = onMoneySite(useLocation().pathname);
   const scrolled = useScrollTrigger({ disableHysteresis: true, threshold: 12 });
 
   return (
@@ -147,43 +169,50 @@ function Header() {
     >
       <Container maxWidth="lg">
         <Toolbar disableGutters sx={{ gap: { xs: 1.5, sm: 3 }, minHeight: { xs: 62, sm: 70 } }}>
-          <Box component={Link} to="/" aria-label="CryptoXplorers home" sx={{ display: "flex", flexShrink: 0 }}>
-            <Logo compact />
+          <Box component={Link} to={money ? "/money" : "/"} aria-label={`${money ? "Money" : "Crypto"}Xplorers home`} sx={{ display: "flex", flexShrink: 0 }}>
+            <Logo compact={!money} money={money} />
           </Box>
 
-          <Box component="nav" aria-label="Main" sx={{ display: { xs: "none", md: "flex" }, gap: 0.5 }}>
-            {NAV.map((item) => (
-              <Button key={item.to} component={NavLink} to={item.to} end={item.end} size="small" sx={navSx}>
-                {item.label}
-              </Button>
-            ))}
-          </Box>
+          {money ? (
+            <Box sx={{ flex: 1 }} />
+          ) : (
+            <>
+              <Box component="nav" aria-label="Main" sx={{ display: { xs: "none", md: "flex" }, gap: 0.5 }}>
+                {NAV.map((item) => (
+                  <Button key={item.to} component={NavLink} to={item.to} end={item.end} size="small" sx={navSx}>
+                    {item.label}
+                  </Button>
+                ))}
+              </Box>
 
-          <Box sx={{ flex: 1, display: "flex", justifyContent: "center" }}>
-            <CoinSearch />
-          </Box>
+              <Box sx={{ flex: 1, display: "flex", justifyContent: "center" }}>
+                <CoinSearch />
+              </Box>
 
-          <IconButton component={NavLink} to="/news" aria-label="News & signals" sx={{ ...navSx, display: { md: "none" }, px: 1 }}>
-            <NewspaperIcon fontSize="small" />
-          </IconButton>
+              <IconButton component={NavLink} to="/news" aria-label="News & signals" sx={{ ...navSx, display: { md: "none" }, px: 1 }}>
+                <NewspaperIcon fontSize="small" />
+              </IconButton>
 
-          <Select
-            size="small"
-            value={currency}
-            onChange={(event) => setCurrency(event.target.value)}
-            inputProps={{ "aria-label": "Display currency" }}
-            renderValue={(code) => `${CURRENCIES.find((item) => item.code === code)?.sign} ${code}`}
-            sx={{ minWidth: { xs: 92, sm: 108 }, fontWeight: 600 }}
-          >
-            {CURRENCIES.map((item) => (
-              <MenuItem key={item.code} value={item.code}>
-                <Box component="span" sx={{ width: 22, color: "primary.main", fontWeight: 700 }}>
-                  {item.sign}
-                </Box>
-                {item.code}
-              </MenuItem>
-            ))}
-          </Select>
+              <Select
+                size="small"
+                value={currency}
+                onChange={(event) => setCurrency(event.target.value)}
+                inputProps={{ "aria-label": "Display currency" }}
+                renderValue={(code) => `${CURRENCIES.find((item) => item.code === code)?.sign} ${code}`}
+                sx={{ minWidth: { xs: 92, sm: 108 }, fontWeight: 600 }}
+              >
+                {CURRENCIES.map((item) => (
+                  <MenuItem key={item.code} value={item.code}>
+                    <Box component="span" sx={{ width: 22, color: "primary.main", fontWeight: 700 }}>
+                      {item.sign}
+                    </Box>
+                    {item.code}
+                  </MenuItem>
+                ))}
+              </Select>
+            </>
+          )}
+          <SiteSwap money={money} />
         </Toolbar>
       </Container>
     </AppBar>

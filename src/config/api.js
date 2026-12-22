@@ -66,11 +66,12 @@ const MC = "https://priceapi.moneycontrol.com/techCharts/indianMarket";
 
 // resolution → [candles to ask for, days to look back]
 const STOCK_RANGE = { 60: [300, 90], "1D": [500, 730], "1W": [260, 1830] };
+const INDEX_RANGE = { ...STOCK_RANGE, "1D": [2500, 3650] }; // ten years, to set old buys against the index
 
 export const NIFTY50 = "in;NSX";
 
 export const StockHistory = (symbol, resolution = "1D") => {
-  const [count, days] = STOCK_RANGE[resolution];
+  const [count, days] = (symbol === NIFTY50 ? INDEX_RANGE : STOCK_RANGE)[resolution];
   const to = Math.floor(Date.now() / 1000);
   const kind = symbol === NIFTY50 ? "index" : "stock";
   return `${MC}/${kind}/history?symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&from=${to - days * 86400}&to=${to}&countback=${count}&currencyCode=INR`;
@@ -78,10 +79,25 @@ export const StockHistory = (symbol, resolution = "1D") => {
 
 export const StockSearch = (query) => `${MC}/stock/search?limit=10&query=${encodeURIComponent(query)}&type=&exchange=`;
 
+// Every current IPO with its dates, lot and subscription, as JSON inside the page (see parseIssues).
+export const IpoIssues = () => "https://www.moneycontrol.com/ipo/open-ipos/";
+
 export const StockFeed = (name) => `${process.env.PUBLIC_URL}/feeds/${name}`;
 
 // Valuation and delivery figures, keyed by Moneycontrol's own id; its site search (also CORS-open) finds
 // the id from an ISIN or NSE symbol.
 export const StockQuote = (id) => `https://priceapi.moneycontrol.com/pricefeed/nse/equitycash/${encodeURIComponent(id)}`;
+
+// Analyst ratings, Moneycontrol's one-line read and its strengths (S) and weaknesses (W), by the same id.
+const MC_DATA = "https://api.moneycontrol.com/mcapi/v1";
+
+export const StockRating = (id) => `${MC_DATA}/stock/estimates/analyst-rating?deviceType=W&ex=N&scId=${encodeURIComponent(id)}`;
+
+export const StockInsight = (id) => `${MC_DATA}/extdata/mc-insights?type=c&deviceType=W&scId=${encodeURIComponent(id)}`;
+
+export const StockSwot = (id, type) => `${MC_DATA}/swot/details?scId=${encodeURIComponent(id)}&type=${type}`;
+
+// Splits, bonuses, dividends and board meetings, newest first, past ones included.
+export const StockActions = (id) => `${MC_DATA}/stock/corporate-action?deviceType=W&section=all&limit=12&scId=${encodeURIComponent(id)}`;
 
 export const StockId = (query) => `https://www.moneycontrol.com/mccode/common/autosuggestion_solr.php?classic=true&type=1&format=json&query=${encodeURIComponent(query)}`;

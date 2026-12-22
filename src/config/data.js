@@ -18,3 +18,6 @@ export const coinCategories = [
 
 // ponytail: watchlist UI hidden until there are accounts to sync it to; flip to true to bring it back.
 export const showWatchlist = false;
+
+// The site has two halves behind one header button: the crypto pages, and MoneyXplorers under /money.
+export const onMoneySite = (pathname) => /^\/money(\/|$)/.test(pathname);

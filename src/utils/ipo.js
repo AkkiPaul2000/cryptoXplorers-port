@@ -1,13 +1,13 @@
 import { parseRss } from "./rss";
 import { istTime } from "./stockFeeds";
-import { istDay, normName } from "./stocks";
+import { istDate, istDay, normName } from "./stocks";
 
-// IPO desk: reads the IPO news feed and NSE's offer-document feed into one record per issue, then
-// applies plain rules for whether to apply, how many lots, and where to get out. No structured IPO
-// API is open to a static site, so the facts are pulled from headlines with patterns: they can be
-// missing or stale, which is why every number on the card can be overridden by hand.
+// IPO desk: one record per issue, then a tested rule for whether to apply and when to sell. The facts come from
+// Moneycontrol's table of issues. Headlines add the articles, the grey-market talk and the queue of coming issues, and
+// stand in for the table when it can't be read: then they can be missing or stale, so the card lets you correct them.
 
-const DAY = 86400000;
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
 const IST = 19800000;
 const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
 const MONTH = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
@@ -80,6 +80,8 @@ function stageOf(text) {
   return draft ? 1 : 0;
 }
 
+const ONE_CATEGORY = /(?:portion|quota|categor\w+|segment|retail|QIBs?|NIIs?|HNIs?|institution\w*|employees?)\W+(?:\w+\W+){0,2}$/i;
+
 // Every fact one article states. Only what was found is returned, so merging newer articles over
 // older ones never erases a fact (a grey-market quote does replace the older one in the other unit).
 export function ipoFacts(text, published) {
@@ -135,9 +137,11 @@ export function ipoFacts(text, published) {
   else if (gmpPct) Object.assign(out, { gmp: number(gmpPct[1]), gmpRs: undefined });
   else if (/GMP[^.;]{0,25}\b(?:nil|zero|flat|negative)\b/i.test(text)) Object.assign(out, { gmp: 0, gmpRs: undefined });
 
-  const times = /(?:subscribed|booked)\s+(?:nearly |over |about |almost )?(\d+(?:\.\d+)?)\s?(?:times|x)\b/i.exec(text);
+  // "booked 65x", "sees 65x subscription", but not "QIB portion booked 11x": only the whole issue counts.
+  const counts = /(?:subscribed|booked|subscriptions?)\s+(?:nearly |over |about |almost |crosses |cross |at |hits )?(\d+(?:\.\d+)?)\s?(?:times|x)\b|\b(\d+(?:\.\d+)?)x (?:subscription|bids)\b/gi;
+  const times = [...text.matchAll(counts)].find((match) => !ONE_CATEGORY.test(text.slice(0, match.index)));
   const share = times ? null : /(?:subscribed|booked)\s+(\d+(?:\.\d+)?)\s?%/i.exec(text);
-  if (times) set("subscription", number(times[1]));
+  if (times) set("subscription", number(times[1] || times[2]));
   else if (share) set("subscription", number(share[1]) / 100);
 
   const debut = /shares? (?:list|lists|listed|debut|debuts)[^.]{0,40}?(\d+(?:\.\d+)?)\s?% (premium|discount)/i.exec(text);
@@ -158,34 +162,75 @@ export function parseOffers(xml) {
   });
 }
 
-const STAGE_LABEL = { 1: "Draft papers filed", 2: "SEBI approved", 3: "RHP filed", 4: "Price band set", 5: "Opening soon" };
-
-// Where an issue is in its life. `rank` orders the board; 9 means too old to show.
-export function ipoStatus(ipo, now = Date.now()) {
-  const latest = ipo.items[0]?.date || 0;
-  if (ipo.listingGain != null) return { rank: now - latest < 21 * DAY ? 4 : 9, label: "Listed", tone: "neutral" };
-  if (ipo.open) {
-    const closes = (ipo.close || ipo.open + 4 * DAY) + DAY; // IPOs stay open three sessions; +4 days covers a weekend
-    if (now < ipo.open) return { rank: 2, label: `Opens ${istDay(ipo.open)}`, tone: "warn" };
-    if (now < closes) return { rank: 1, label: "Open now", tone: "up" };
-    return { rank: now < closes + 7 * DAY ? 3 : 9, label: ipo.listing ? `Closed, lists ${istDay(ipo.listing)}` : "Closed, listing soon", tone: "neutral" };
-  }
-  if (ipo.listing && now > ipo.listing + DAY) return { rank: now - ipo.listing < 7 * DAY ? 4 : 9, label: `Listed ${istDay(ipo.listing)}`, tone: "neutral" };
-  // Bidding-stage news without dates goes stale fast: an issue is open three sessions and lists a week later.
-  const label = ipo.stage === 5 && ipo.subscription != null ? `Subscribed ${ipo.subscription}×` : STAGE_LABEL[ipo.stage] || "Dates awaited";
-  return { rank: now - latest < (ipo.stage >= 5 ? 10 : 21) * DAY ? 2.5 : 9, label, tone: "neutral" };
+// Moneycontrol's IPO page carries its table as JSON: every open, coming, closed and just-listed issue with its price
+// band, lot, dates and how many times each kind of investor has subscribed. Throws if the page has changed shape.
+export function parseIssues(html) {
+  const table = JSON.parse(/<script id="__NEXT_DATA__"[^>]*>([\s\S]+?)<\/script>/.exec(html)[1]).props.pageProps.ipoTableData;
+  const figure = (value) => (value == null || value === "" || Number.isNaN(Number(value)) ? undefined : Number(value));
+  const day = (value) => Date.parse(value) - IST || undefined;
+  const seen = new Set();
+  return [...table.openUpcomingData, ...table.closedIpo, ...table.listedIpo].flatMap((row) => {
+    const high = figure(row.to_issue_price ?? row.issue_price);
+    if (!row.company_name || !(high > 0) || seen.has(row.company_name)) return [];
+    seen.add(row.company_name);
+    const lot = figure(row.lot_size);
+    return {
+      official: true,
+      name: row.company_name.replace(/\s+(ltd|limited)\.?$/i, ""),
+      sme: row.ipo_type === "SME" || lot * high > 20000, // a mainboard lot can't cost over ₹15,000: some SME issues are mislabelled
+      low: figure(row.from_issue_price) ?? high,
+      high,
+      lot,
+      sizeCr: Math.round(figure(row.issue_size) / 1e7) || undefined,
+      open: day(row.open_date),
+      close: day(row.close_date),
+      allotment: day(row.allotment_date),
+      listing: day(row.listing_date),
+      subscription: figure(row.total_subs),
+      retail: figure(row.retail),
+      qib: figure(row.qib),
+      listingGain: figure(row.listing_gain),
+      last: figure(row.last_price),
+      allotted: row.allotment_status_check_url,
+    };
+  });
 }
 
-// Two normalised names for one company: equal, or one is the tail of the other ("sembcorp green infra"
-// and "singapore s sembcorp green infra"). A single word only matches exactly.
+const bidsEnd = (ipo) => (ipo.sme ? 16 : 17);
+const STAGE_LABEL = { 1: "Draft papers filed", 2: "SEBI approved", 3: "RHP filed", 4: "Price band set", 5: "Opening soon" };
+
+// Where an issue is in its life. `phase` drives the call, `rank` orders the board; 9 means too old to show.
+export function ipoStatus(ipo, now = Date.now()) {
+  const latest = ipo.items[0]?.date || 0;
+  // Shares start trading at 10 am on listing day.
+  if (ipo.listingGain != null || now >= ipo.listing + 10 * HOUR) {
+    return { phase: "listed", rank: now - (ipo.listing || latest) < 10 * DAY ? 4 : 9, label: ipo.listing ? `Listed ${istDay(ipo.listing)}` : "Listed", tone: "neutral" };
+  }
+  if (ipo.open && now < ipo.open) return { phase: "upcoming", rank: 2, label: `Opens ${istDay(ipo.open)}`, tone: "warn" };
+  if (ipo.open || ipo.official) {
+    // Small bids end at 5 pm on the last day, 4 pm for SME issues. IPOs stay open three sessions; +4 days covers a weekend.
+    const closes = ipo.open ? (ipo.close || ipo.open + 4 * DAY) + bidsEnd(ipo) * HOUR : 0;
+    if (now < closes) return { phase: "open", rank: 1, label: istDate(now) === istDate(closes) ? "Closes today" : "Open now", tone: "up" };
+    return { phase: "closed", rank: !closes || now < closes + 7 * DAY ? 3 : 9, label: ipo.listing ? `Closed, lists ${istDay(ipo.listing)}` : "Closed, listing soon", tone: "neutral" };
+  }
+  // Bidding-stage news without dates goes stale fast: an issue is open three sessions and lists a week later.
+  const label = ipo.stage === 5 && ipo.subscription != null ? `Subscribed ${ipo.subscription}×` : STAGE_LABEL[ipo.stage] || "Dates awaited";
+  return { phase: "undated", rank: now - latest < (ipo.stage >= 5 ? 10 : 21) * DAY ? 2.5 : 9, label, tone: "neutral" };
+}
+
+// Two normalised names for one company: equal but for the spaces ("anjali lab tech"), or one is the tail of the other
+// ("sembcorp green infra" and "singapore s sembcorp green infra"; a single word is not enough) or the start of it
+// ("carlsberg india").
 const sameCompany = (a, b) => {
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
-  return short === long || (short.includes(" ") && long.endsWith(` ${short}`));
+  return short.replace(/ /g, "") === long.replace(/ /g, "") || (short.includes(" ") && long.endsWith(` ${short}`)) || (short.length >= 4 && long.startsWith(`${short} `));
 };
 
-// { live, pipeline }: issues with a price (cards you can act on) and the queue behind them.
-export function ipoBoard(news, offers = [], now = Date.now()) {
-  const found = [];
+// { live, closed, listed, pipeline, official }: issues with a price that are open or coming, each with its call; those
+// waiting to list; those that listed in the last ten days; and the queue behind them all. `issues` is Moneycontrol's
+// table, or null when it didn't load.
+export function ipoBoard(news, offers = [], issues = null, now = Date.now()) {
+  const found = (issues || []).map((issue) => ({ ...issue, key: normName(issue.name), stage: 0, items: [] }));
   news
     .filter((item) => item.date)
     .sort((a, b) => a.date - b.date) // oldest first, so the newest article's facts win
@@ -195,10 +240,17 @@ export function ipoBoard(news, offers = [], now = Date.now()) {
       const key = normName(name);
       let ipo = found.find((known) => sameCompany(known.key, key));
       if (!ipo) found.push((ipo = { key, name, stage: 0, items: [] }));
-      if (key.length < ipo.key.length) Object.assign(ipo, { key, name }); // keep the plainest form of the name
-      const facts = ipoFacts(`${item.title}. ${item.summary || ""}`, item.date);
-      Object.assign(ipo, facts, { stage: Math.max(ipo.stage, facts.stage) });
       ipo.items.unshift(item);
+      const facts = ipoFacts(`${item.title}. ${item.summary || ""}`, item.date);
+      if (ipo.official) {
+        ["gmp", "gmpRs", "ofs"].forEach((key) => key in facts && (ipo[key] = facts[key])); // the table has the rest
+        // But its bid counts lag on the last day. Bids only pile up, so a higher count in a headline is a newer one.
+        const { subscription } = ipoFacts(item.title, item.date);
+        if (subscription > 1.1 * (ipo.subscription ?? 0)) Object.assign(ipo, { subscription, table: ipo.table ?? ipo.subscription ?? 0 });
+        return;
+      }
+      if (key.length < ipo.key.length) Object.assign(ipo, { key, name }); // keep the plainest form of the name
+      Object.assign(ipo, facts, { stage: Math.max(ipo.stage, facts.stage) });
     });
 
   const claimed = new Set();
@@ -208,11 +260,20 @@ export function ipoBoard(news, offers = [], now = Date.now()) {
     const gmp = ipo.gmp ?? (ipo.gmpRs != null && ipo.high ? (ipo.gmpRs / ipo.high) * 100 : null);
     return { ...ipo, gmp, doc, status: ipoStatus(ipo, now) };
   });
-  const fresh = all.filter((ipo) => ipo.status.rank < 9);
+  const fresh = all.filter((ipo) => ipo.status.rank < 9).map((ipo) => ({ ...ipo, plan: ipoPlan(ipo, now) }));
+  // Once an issue has opened it is in the table. Beside it, headlines only add what is still to come.
+  const known = (ipo) => !issues || ipo.official || ipo.status.phase === "upcoming" || (ipo.status.phase === "undated" && ipo.stage < 5);
+  const priced = fresh.filter((ipo) => ipo.high && known(ipo));
+  const inPhase = (phase) => priced.filter((ipo) => ipo.status.phase === phase);
+  // What to act on first: open issues that pass the test, then the other open ones, then the rest by date.
+  const urgency = ({ status, plan }) => status.rank + (status.phase === "open" && plan.verdict.tone !== "up" ? 0.5 : 0);
   return {
-    live: fresh.filter((ipo) => ipo.high).sort((a, b) => a.status.rank - b.status.rank || (a.open || 0) - (b.open || 0)),
+    official: Boolean(issues),
+    live: ["open", "upcoming", "undated"].flatMap(inPhase).sort((a, b) => urgency(a) - urgency(b) || (a.open || 0) - (b.open || 0)),
+    closed: inPhase("closed").sort((a, b) => (a.listing || Infinity) - (b.listing || Infinity)),
+    listed: inPhase("listed").sort((a, b) => (b.listing || 0) - (a.listing || 0)),
     pipeline: [
-      ...fresh.filter((ipo) => !ipo.high && ipo.stage >= 1 && ipo.stage < 7).map((ipo) => ({ name: ipo.name, stage: ipo.status.label, date: ipo.items[0].date, link: ipo.items[0].link, doc: ipo.doc?.link })),
+      ...fresh.filter((ipo) => !ipo.high && ipo.stage >= 1 && ipo.stage < 7 && known(ipo)).map((ipo) => ({ name: ipo.name, stage: ipo.status.label, date: ipo.items[0].date, link: ipo.items[0].link, doc: ipo.doc?.link })),
       ...offers.filter((offer) => !claimed.has(offer) && now - offer.date < 45 * DAY).map((offer) => ({ name: offer.company, stage: offer.kind, date: offer.date, doc: offer.link })),
     ]
       .sort((a, b) => b.date - a.date)
@@ -224,60 +285,71 @@ export function ipoBoard(news, offers = [], now = Date.now()) {
 // estimated from the price when no article states it. SME issues work differently and are not guessed.
 export const estimateLot = (price, sme) => (price > 0 && !sme ? Math.floor(15000 / price) : null);
 
-// The rule-based call for one issue. `price` is the upper band, `gmp` a percentage, `subscription` in
-// times; anything unknown stays null and the verdict says what it is waiting for.
-export function ipoPlan({ price, lot, gmp = null, subscription = null, sme = false }, portfolioValue = 0) {
-  if (!(price > 0)) return null;
-  const lotValue = lot > 0 ? lot * price : null;
-  const expected = gmp == null ? null : price * (1 + gmp / 100);
-  const stop = price * 0.93;
+// How issues opened on listing day by how many times over they were subscribed in the end: every one in Moneycontrol's
+// record over two years that has an opening price (243 mainboard, but only about half of the SME ones). `above` is the share
+// that opened over the issue price, `typical` the median move in %, `low` to `high` the middle half. The order of the rows
+// was the same in 2022 to 2024. The gains were bigger then, but NSE has since capped SME openings at 90% over the issue price.
+// `after` is the share of mainboard newcomers that beat the Nifty from their first close: over the next month, and over
+// three months if they had opened 30% up or more. A close under the listing-day low, a common sell signal, told nothing.
+export const IPO_TESTED = {
+  from: "December 2024",
+  to: "December 2026",
+  main: [
+    { times: 100, n: 46, above: 96, typical: 33, low: 20, high: 50 },
+    { times: 30, n: 68, above: 85, typical: 14, low: 7, high: 27 },
+    { times: 10, n: 27, above: 74, typical: 5, low: 1, high: 12 },
+    { times: 0, n: 102, above: 47, typical: 0, low: -4, high: 5 },
+  ],
+  sme: [
+    { times: 100, n: 44, above: 93, typical: 39, low: 23, high: 90 },
+    { times: 10, n: 45, above: 67, typical: 5, low: 0, high: 16 },
+    { times: 0, n: 99, above: 44, typical: 0, low: -5, high: 4 },
+  ],
+  after: { month: 48, hot: 33 },
+};
+export const timesOver = (x) => `${x >= 10 ? Math.round(x) : Number(x.toFixed(2))}×`;
+export const bracket = (rows, index) => (!index ? `${rows[0].times}× or more` : rows[index].times ? `${rows[index].times}× to ${rows[index - 1].times}×` : `under ${rows[index - 1].times}×`);
+export const ipoCall = ({ above }) => (above >= 80 ? { action: "Apply", tone: "up" } : above >= 60 ? { action: "Small edge", tone: "warn" } : { action: "Skip", tone: "down" });
 
-  let verdict;
-  if (gmp == null) {
-    verdict = { action: "Wait for demand", tone: "neutral", reason: "No grey-market read yet. Bids are accepted until the last day, so nothing is lost by waiting for the institutional (QIB) subscription figures before applying." };
-  } else if (gmp < 5) {
-    verdict = { action: "Skip for listing gains", tone: "down", reason: `The grey market implies only ${gmp.toFixed(0)}% on listing, which is inside the noise. Worth applying only if you would hold the business for years at this price.` };
-  } else if (gmp >= 15 && (subscription == null || subscription >= 3)) {
-    verdict = { action: "Apply for listing gains", tone: "up", reason: `The grey market implies about ${gmp.toFixed(0)}% on listing${subscription == null ? "" : ` and the issue is ${subscription.toFixed(1)}× subscribed`}. Grey-market premiums are unofficial and often fade into listing day, so treat it as a ceiling.` };
-  } else {
-    verdict = { action: "Only if you want to own it", tone: "warn", reason: `A modest ${gmp.toFixed(0)}% implied pop${subscription != null && subscription < 3 ? ` with thin demand so far (${subscription.toFixed(1)}×)` : ""}. Not much cushion if the market turns before listing.` };
+// The rule-based call for one issue that hasn't listed yet: how far it is subscribed at the end decides whether to apply.
+// Once bidding has closed there is no call left, only where similar issues opened.
+export function ipoPlan(ipo, now = Date.now()) {
+  const { high: price, subscription, retail, sme, close } = ipo;
+  const { phase } = ipo.status;
+  if (!(price > 0) || phase === "listed") return null;
+  const rows = IPO_TESTED[sme ? "sme" : "main"];
+  const at = subscription == null ? -1 : rows.findIndex(({ times }) => subscription >= times);
+  const row = rows[at];
+  const line = rows.filter((entry) => ipoCall(entry).tone === "up").pop().times;
+  const lastDay = close && istDate(now) === istDate(close);
+  // Bids only pile up, so passing the line settles it. Short of it, wait: the big investors bid on the last afternoon.
+  const settled = row && (phase === "closed" || (phase === "open" && (subscription >= line || (lastDay && now >= close + 15 * HOUR))));
+  const lot = ipo.lot ?? estimateLot(price, sme);
+  const lots = sme ? 2 : 1; // an SME application has to be above ₹2 lakh
+  const amount = lot > 0 ? lots * lot * price : null;
+  const record = row && `In the last two years ${row.above}% of ${sme ? "SME" : "mainboard"} issues subscribed ${bracket(rows, at)} opened above their issue price, and the typical one opened ${row.typical ? `${row.typical}% up` : "level with it"}.`;
+
+  let verdict = null;
+  if (phase === "upcoming") {
+    verdict = { action: "Nothing to do yet", tone: "neutral", reason: `The call depends on the bids. If it is ${line}× subscribed or more on its last day${close ? `, ${istDay(close)}` : ""}, apply.` };
+  } else if (phase !== "closed" && !settled) {
+    const when = lastDay ? "Check after 3 pm" : close ? `Wait until ${istDay(close)}` : "Wait for the last day";
+    verdict = { action: when, tone: "neutral", reason: `${subscription == null ? "No bids counted yet" : `${timesOver(subscription)} subscribed so far`}, and the big investors bid on the last afternoon. Apply then if it has passed ${line}×.` };
+  } else if (phase === "open") {
+    const { action, tone } = ipoCall(row);
+    const next = {
+      up: `Apply for ${sme ? "the minimum two lots" : "one lot"} and approve the payment request before ${bidsEnd(ipo) - 12} pm${lastDay ? " today" : close ? ` on ${istDay(close)}` : ""}. More won't help: allotment is a draw.`,
+      warn: "Worth it only with money that would sit idle anyway.",
+      down: "That is a coin flip.",
+    };
+    verdict = { action, tone, reason: `${timesOver(subscription)} subscribed. ${record} ${next[tone]}` };
   }
-
-  // In an oversubscribed retail book every successful applicant gets exactly one lot by lottery.
-  const crowded = (subscription != null && subscription >= 1) || (gmp != null && gmp >= 10);
-  let lots = 1;
-  let sizing;
-  if (sme) {
-    sizing = "SME issue: the minimum application is typically two lots and above ₹2 lakh, and trading after listing is thin. Check the lot size in the offer document before sizing this.";
-  } else if (crowded || !lotValue || !(portfolioValue > 0)) {
-    sizing = crowded
-      ? "Apply for one lot. When the retail portion is oversubscribed, allotment is a lottery of one lot per successful applicant, so extra lots only block more money."
-      : "One lot is the sensible default until you know how heavily it is subscribed.";
-  } else {
-    const fit = Math.floor((portfolioValue * 0.03) / lotValue);
-    lots = Math.max(1, Math.min(fit, Math.floor(200000 / lotValue)));
-    const pct = ((lots * lotValue) / portfolioValue) * 100;
-    const demand =
-      subscription != null
-        ? `At ${subscription.toFixed(1)}× subscribed you would likely get what you apply for`
-        : gmp != null
-        ? `With only a ${gmp.toFixed(0)}% grey-market premium, demand may be light and you would likely get what you apply for`
-        : "No demand figures yet. If retail bids stay light you get what you apply for";
-    sizing = `${demand}: ${lots} lot${lots === 1 ? "" : "s"} is ${pct < 1 ? pct.toFixed(1) : pct.toFixed(0)}% of your portfolio${fit < 1 ? " (one lot is the minimum)" : ""}. The rule aims for about 3%, within the ₹2 lakh retail limit.`;
-  }
-
   return {
     verdict,
-    expected,
-    stop,
     lots,
-    lotValue,
-    amount: lotValue ? lots * lotValue : null,
-    sizing,
-    exits: [
-      expected && `Lists near ₹${expected.toFixed(0)} or higher: sell at least half at the open. That is the grey market's own estimate and it is usually the ceiling.`,
-      "Keep the rest only while the price holds above its listing-day low.",
-      `Lists below the issue price: don't average down. Get out under ₹${stop.toFixed(0)}, 7% below the issue price.`,
-    ].filter(Boolean),
+    amount,
+    odds: retail >= 1.5 ? Math.round(retail) : null, // about one in this many small applications gets a lot
+    gain: settled && amount ? (amount * row.typical) / 100 : null,
+    opening: settled ? { typical: price * (1 + row.typical / 100), low: price * (1 + row.low / 100), high: price * (1 + row.high / 100) } : null,
   };
 }

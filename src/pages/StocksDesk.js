@@ -28,10 +28,12 @@ import {
 import { alpha } from "@mui/material/styles";
 import AccountBalanceWalletIcon from "@mui/icons-material/AccountBalanceWallet";
 import CampaignIcon from "@mui/icons-material/Campaign";
+import CheckIcon from "@mui/icons-material/Check";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import DonutLargeIcon from "@mui/icons-material/DonutLarge";
 import EventIcon from "@mui/icons-material/Event";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import FactCheckIcon from "@mui/icons-material/FactCheck";
 import HandshakeIcon from "@mui/icons-material/Handshake";
 import HourglassEmptyIcon from "@mui/icons-material/HourglassEmpty";
 import NewspaperIcon from "@mui/icons-material/Newspaper";
@@ -47,27 +49,47 @@ import api from "../api/client";
 import { StockSearch } from "../config/api";
 import { ToneChip } from "../components/NewsCard";
 import { biasColor } from "../components/Outlook";
+import PortfolioAnalysis from "../components/PortfolioAnalysis";
 import SelectButtons from "../components/SelectButtons";
 import { Sparkline } from "../components/Sparkline";
-import { Catalysts, CopyButton, Level, Plan, QuoteFacts, Scores, TONE_COLOR, VerdictChip, rupees, stockPath } from "../components/StockBits";
+import { Catalysts, CopyButton, Level, MoneyField, Plan, QuoteFacts, Research, Scores, TONE_COLOR, Tile, VerdictChip, rupees, stockPath, tableSx } from "../components/StockBits";
+import TaxYear from "../components/TaxYear";
 import { RATING_COLORS } from "../components/TechnicalAnalysis";
-import { CardTitle, ChangePill, IconBadge, InfoTip, SectionTitle } from "../components/ui";
-import { useBudget, useHoldingStyle, useMarket, usePortfolio, useQuotes, useStockFeeds } from "../hooks/useStocks";
+import { CardTitle, ChangePill, SectionTitle } from "../components/ui";
+import { useBudget, useHoldingStyle, useMarket, usePortfolio, useQuotes, useRecords, useStockFeeds, useTaxYear, useTrades } from "../hooks/useStocks";
 import { tokens } from "../theme/theme";
 import { formatInr, formatPercent, safeUrl, timeAgo } from "../utils/formatters";
-import { estimateLot, ipoPlan } from "../utils/ipo";
+import { IPO_TESTED, bracket, estimateLot, ipoCall, ipoPlan, timesOver } from "../utils/ipo";
+import { analysePortfolio } from "../utils/portfolioRisk";
+import { mergeEvents } from "../utils/stockFeeds";
 import { ipoPrompt, picksPrompt, portfolioPrompt, radarPrompt, stockPrompt } from "../utils/stockPrompts";
 import {
   CAPS,
   HORIZONS,
+  TESTED,
   UNIVERSE,
+  charges,
+  cleanHoldings,
+  cleanTrades,
   deployShare,
+  dividendsOn,
+  dividendsSince,
+  fairQuote,
+  fillOrder,
+  fullDay,
+  longFrom,
   holdingVerdict,
   holdingsCsv,
   horizonScores,
+  istDate,
   istDay,
+  lotIssue,
+  lotsOf,
   marketMood,
+  mergeImport,
   moneyPlan,
+  planRisk,
+  parseDay,
   parseHoldings,
   portfolioSummary,
   ranker,
@@ -78,11 +100,13 @@ import {
   topPicks,
   tradePlan,
   trailingStop,
+  yearGains,
 } from "../utils/stocks";
 import { readStored, writeStored } from "../utils/storage";
 
 const TABS = [
   ["portfolio", "My portfolio"],
+  ["analysis", "Deep analysis"],
   ["picks", "Picks"],
   ["ipos", "IPOs"],
   ["radar", "Under the radar"],
@@ -104,32 +128,10 @@ const TONE_OF = { bullish: tokens.up, bearish: tokens.down, neutral: tokens.mute
 const clampLines = (lines) => ({ display: "-webkit-box", WebkitLineClamp: lines, WebkitBoxOrient: "vertical", overflow: "hidden" });
 const signed = (value) => (value > 0 ? tokens.up : value < 0 ? tokens.down : tokens.text);
 const DAY = 86400000;
+const plural = (count, noun) => `${count.toLocaleString("en-IN")} ${noun}${count === 1 ? "" : "s"}`;
+const dueResults = (events = [], days = 10) => events.find((event) => /results/.test(event.title) && event.date > Date.now() - DAY && event.date < Date.now() + days * DAY);
 
-function Tile({ icon, color = tokens.gold, label, value, hint, info, valueColor }) {
-  return (
-    <Paper variant="glass" sx={{ p: 2, height: "100%", minWidth: 0 }}>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
-        <IconBadge color={color} size={30}>
-          {icon}
-        </IconBadge>
-        <Typography variant="caption" color="text.secondary" fontWeight={700} sx={{ flex: 1 }} noWrap>
-          {label}
-        </Typography>
-        {info && <InfoTip title={info} />}
-      </Box>
-      <Typography variant="h6" noWrap sx={{ color: valueColor }}>
-        {value}
-      </Typography>
-      {hint && (
-        <Typography variant="caption" color="text.secondary" component="div" noWrap>
-          {hint}
-        </Typography>
-      )}
-    </Paper>
-  );
-}
-
-function StockName({ stock, width = 190 }) {
+function StockName({ stock, width }) {
   return (
     <Box sx={{ minWidth: 0 }}>
       <Typography component={Link} to={stockPath(stock.symbol)} fontWeight={800} sx={{ color: "text.primary", "&:hover": { color: "primary.main" } }}>
@@ -164,19 +166,19 @@ function useFindStock() {
 
 const filterStocks = createFilterOptions({ limit: 8, stringify: (stock) => `${stock.symbol} ${stock.name}` });
 
-function AddHolding({ holdings, save }) {
+function AddHolding({ holdings, change }) {
   const [symbol, setSymbol] = useState("");
   const [qty, setQty] = useState("");
   const [avg, setAvg] = useState("");
   const [date, setDate] = useState("");
   const ticker = symbol.trim().toUpperCase();
-  const valid = /^[A-Z0-9&-]{1,20}$/.test(ticker) && Number(qty) > 0 && avg !== "" && Number(avg) >= 0;
+  const valid = /^[A-Z0-9&-]{1,20}$/.test(ticker) && Number(qty) > 0 && avg !== "" && Number(avg) >= 0 && (!date || parseDay(date));
+  const held = holdings.some((h) => h.symbol === ticker);
 
-  const add = (event) => {
-    event.preventDefault();
+  const add = (replace) => {
     if (!valid) return;
-    const before = holdings.find((h) => h.symbol === ticker);
-    save([...holdings.filter((h) => h.symbol !== ticker), { symbol: ticker, qty: Number(qty), avg: Number(avg), date: date || before?.date }]);
+    const lot = { symbol: ticker, qty: Number(qty), avg: Number(avg), date: date || undefined };
+    change({ holdings: [...(replace ? holdings.filter((h) => h.symbol !== ticker) : holdings), lot] }, replace ? `Replaced your ${ticker} holding` : `Added ${plural(lot.qty, "share")} of ${ticker}`);
     setSymbol("");
     setQty("");
     setAvg("");
@@ -184,7 +186,14 @@ function AddHolding({ holdings, save }) {
   };
 
   return (
-    <Box component="form" onSubmit={add} sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr 1fr", sm: "2fr 1fr 1fr 1.2fr auto" }, alignItems: "center" }}>
+    <Box
+      component="form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        add(false);
+      }}
+      sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr 1fr", sm: "2fr 1fr 1fr 1.2fr auto" }, alignItems: "center" }}
+    >
       <Autocomplete
         freeSolo
         options={UNIVERSE}
@@ -206,7 +215,7 @@ function AddHolding({ holdings, save }) {
         renderInput={(fieldProps) => <TextField {...fieldProps} size="small" label="NSE symbol" placeholder="e.g. RELIANCE" />}
       />
       <TextField size="small" label="Quantity" type="number" value={qty} onChange={(event) => setQty(event.target.value)} inputProps={{ min: 0, step: "any" }} />
-      <TextField size="small" label="Average price (₹)" type="number" value={avg} onChange={(event) => setAvg(event.target.value)} inputProps={{ min: 0, step: "any" }} />
+      <TextField size="small" label="Buy price (₹)" type="number" value={avg} onChange={(event) => setAvg(event.target.value)} inputProps={{ min: 0, step: "any" }} />
       <TextField
         size="small"
         label="Bought on (optional)"
@@ -214,30 +223,53 @@ function AddHolding({ holdings, save }) {
         value={date}
         onChange={(event) => setDate(event.target.value)}
         InputLabelProps={{ shrink: true }}
-        inputProps={{ max: new Date().toISOString().slice(0, 10) }}
+        inputProps={{ max: istDate(Date.now()) }}
         sx={{ gridColumn: { xs: "1 / -1", sm: "auto" } }}
       />
       <Button type="submit" variant="contained" disabled={!valid} sx={{ gridColumn: { xs: "1 / -1", sm: "auto" } }}>
-        Add or update
+        {held ? "Add this buy" : "Add"}
       </Button>
+      {held && (
+        <Typography variant="body2" color="text.secondary" sx={{ gridColumn: "1 / -1" }}>
+          You already hold {ticker}. Adding keeps this as a separate buy, which tax needs.{" "}
+          <Button size="small" disabled={!valid} onClick={() => add(true)}>
+            Replace the holding instead
+          </Button>
+        </Typography>
+      )}
     </Box>
   );
 }
 
-function ManageHoldings({ holdings, save }) {
+function ManageHoldings({ book, change }) {
+  const { holdings } = book;
   const [open, setOpen] = useState(!holdings.length);
   const [text, setText] = useState("");
   const [result, setResult] = useState(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
+  const restore = () => {
+    try {
+      const saved = JSON.parse(text);
+      const next = { holdings: cleanHoldings(saved.holdings), trades: cleanTrades(saved.trades), budget: saved.budget || {}, tax: saved.tax || {} };
+      if (!next.holdings.length && !next.trades.length) throw new Error("empty");
+      change(next, "Restored the backup");
+      setText("");
+      return { holdings: next.holdings, skipped: [] };
+    } catch {
+      return { holdings: [], skipped: [] };
+    }
+  };
   const run = () => {
+    if (text.trim().startsWith("{")) {
+      setResult(restore());
+      return;
+    }
     const parsed = parseHoldings(text);
     if (parsed.holdings.length) {
-      // Broker exports carry no buy dates, so a re-import keeps the ones entered by hand.
-      const before = new Map(holdings.map((h) => [h.symbol, h.date]));
-      const incoming = parsed.holdings.map((h) => ({ ...h, date: h.date || before.get(h.symbol) }));
-      const replaced = new Set(incoming.map((h) => h.symbol));
-      save([...holdings.filter((h) => !replaced.has(h.symbol)), ...incoming]);
+      const next = mergeImport(holdings, parsed.holdings);
+      parsed.undated = next.undated;
+      change({ holdings: next.holdings }, `Imported ${plural(parsed.holdings.length, "row")}`);
       setText("");
     }
     setResult(parsed);
@@ -248,22 +280,23 @@ function ManageHoldings({ holdings, save }) {
       <CardTitle icon={<AccountBalanceWalletIcon />} title={holdings.length ? "Manage holdings" : "Add your holdings"} />
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: 720 }}>
         Holdings are saved in this browser only. They are never uploaded, and they are not part of the site's code. Clearing site data removes them, so keep a
-        copy. A buy date is optional; with it, the desk can tell short-term from long-term gains when you sell.
+        copy. A buy date is optional, but it is what makes the tax figures and the comparison with the Nifty right. Add each buy of a stock separately.
       </Typography>
-      <AddHolding holdings={holdings} save={save} />
+      <AddHolding holdings={holdings} change={change} />
       <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mt: 2 }}>
         <Button size="small" variant="outlined" onClick={() => setOpen((value) => !value)}>
           {open ? "Hide paste box" : "Paste from broker"}
         </Button>
         {holdings.length > 0 && (
           <>
-            <CopyButton text={() => holdingsCsv(holdings)}>Copy as CSV backup</CopyButton>
+            <CopyButton text={() => holdingsCsv(holdings)}>Copy as CSV</CopyButton>
+            <CopyButton text={() => JSON.stringify(book)}>Copy full backup</CopyButton>
             <Button
               size="small"
               color="error"
               variant={confirmClear ? "contained" : "text"}
               onClick={() => {
-                if (confirmClear) save([]);
+                if (confirmClear) change({ holdings: [] }, "Cleared all holdings");
                 setConfirmClear(!confirmClear);
               }}
               onBlur={() => setConfirmClear(false)}
@@ -281,7 +314,7 @@ function ManageHoldings({ holdings, save }) {
           fullWidth
           value={text}
           onChange={(event) => setText(event.target.value)}
-          placeholder={"One holding per line: SYMBOL, QUANTITY, AVERAGE PRICE, BOUGHT ON (optional)\nRELIANCE, 10, 1250.50, 2026-07-14\nTCS, 5, 3900\n\nOr paste a holdings export (Zerodha, Groww, Upstox…) including its header row."}
+          placeholder={"One holding per line: SYMBOL, QUANTITY, AVERAGE PRICE, BOUGHT ON (optional)\nRELIANCE, 10, 1250.50, 2026-07-14\nTCS, 5, 3900\n\nOr paste a holdings export (Zerodha, Groww, Upstox…) including its header row, or a full backup from this page."}
           inputProps={{ "aria-label": "Holdings to import", spellCheck: false }}
           sx={{ mt: 2, "& textarea": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 13 } }}
         />
@@ -289,9 +322,10 @@ function ManageHoldings({ holdings, save }) {
           Import
         </Button>
         {result && (
-          <Alert severity={result.holdings.length ? (result.skipped.length ? "warning" : "success") : "error"} sx={{ mt: 1.5 }}>
-            {result.holdings.length ? `Imported ${result.holdings.length} holding${result.holdings.length === 1 ? "" : "s"}.` : "Nothing could be read from that text."}
+          <Alert severity={result.holdings.length ? (result.skipped.length || result.undated?.length ? "warning" : "success") : "error"} sx={{ mt: 1.5 }}>
+            {result.holdings.length ? `Imported ${plural(result.holdings.length, "row")}.` : "Nothing could be read from that text."}
             {result.skipped.length > 0 && ` Skipped ${result.skipped.length} row${result.skipped.length === 1 ? "" : "s"}: ${result.skipped.slice(0, 4).join(" · ")}${result.skipped.length > 4 ? " …" : ""}`}
+            {result.undated?.length > 0 && ` The share count of ${result.undated.join(", ")} changed, so the buys stored here were replaced by the file's total, which has no dates. Open the holding to add them.`}
           </Alert>
         )}
       </Collapse>
@@ -305,27 +339,42 @@ const STYLES = [
 ];
 const pctFrom = (level, price) => formatPercent((level / price - 1) * 100);
 
-// Amounts typed as "1,50,000" or "₹ 200000"; what gets stored is plain rupees.
-function MoneyField({ label, value, onChange, helper }) {
-  const [text, setText] = useState(value ? String(value) : "");
-  const read = (raw) => Number(raw.replace(/[₹,\s]/g, "")) || 0;
+// Asks what an order really filled at, then writes it into the holdings, the cash and the tax year.
+function FillForm({ side, symbol, qty, price, max, fill, close }) {
+  const [form, setForm] = useState({ qty: String(qty), price: price.toFixed(2), date: istDate(Date.now()) });
+  const [count, paid] = [Number(form.qty), Number(form.price)];
+  const valid = count > 0 && paid > 0 && parseDay(form.date) && (max == null || count <= max);
+  const field = (key, label, props) => <TextField size="small" label={label} value={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} {...props} />;
   return (
-    <TextField
-      size="small"
-      label={label}
-      value={text}
-      onChange={(event) => {
-        setText(event.target.value);
-        onChange(read(event.target.value));
+    <Box
+      component="form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!valid) return;
+        fill({ side, symbol, qty: count, price: paid, date: form.date });
+        close();
       }}
-      inputProps={{ inputMode: "decimal" }}
-      helperText={read(text) > 0 ? formatInr(read(text)) : helper}
-    />
+      sx={{ display: "grid", gap: 1.25, gridTemplateColumns: { xs: "1fr 1fr", sm: "1fr 1fr 1.2fr auto" }, alignItems: "start", mt: 1.5 }}
+    >
+      {field("qty", side === "buy" ? "Shares bought" : "Shares sold", { type: "number", inputProps: { min: 0, max, step: "any" }, error: max != null && count > max, helperText: max != null && count > max ? `You hold ${max}` : undefined })}
+      {field("price", "Average fill (₹)", { type: "number", inputProps: { min: 0, step: "any" } })}
+      {field("date", "Date", { type: "date", InputLabelProps: { shrink: true }, inputProps: { max: istDate(Date.now()) }, sx: { gridColumn: { xs: "1 / -1", sm: "auto" } } })}
+      <Button type="submit" variant="contained" disabled={!valid} sx={{ height: 40, gridColumn: { xs: "1 / -1", sm: "auto" } }}>
+        Record
+      </Button>
+      {valid && (
+        <Typography variant="caption" color="text.secondary" sx={{ gridColumn: "1 / -1" }}>
+          {side === "buy" ? "Takes" : "Adds"} {formatInr(count * paid + (side === "buy" ? 1 : -1) * charges(side, count * paid))} {side === "buy" ? "from" : "to"} your cash, about {formatInr(charges(side, count * paid))} of it charges.
+        </Typography>
+      )}
+    </Box>
   );
 }
 
-function Order({ tone, chip, symbol, amount, children }) {
+function Order({ tone, chip, symbol, amount, side, qty, price, max, fill, children }) {
+  const [panel, setPanel] = useState(null); // "done" | "research"
   const color = TONE_COLOR[tone];
+  const toggle = (next) => setPanel(panel === next ? null : next);
   return (
     <Box sx={{ p: 1.5, borderRadius: "12px", borderLeft: `3px solid ${color}`, bgcolor: alpha(color, 0.07) }}>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", mb: 0.5 }}>
@@ -334,27 +383,51 @@ function Order({ tone, chip, symbol, amount, children }) {
           {symbol}
         </Typography>
         <Typography variant="body2" fontWeight={700} sx={{ ml: "auto" }}>
-          ≈ {formatInr(amount)}
+          ≈ {formatInr(amount)}{" "}
+          <Box component="span" sx={{ color: "text.secondary", fontWeight: 400 }}>
+            at {rupees(price)}
+          </Box>
         </Typography>
       </Box>
       {children}
+      <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mt: 1 }}>
+        <Button size="small" variant="outlined" startIcon={<CheckIcon />} aria-expanded={panel === "done"} onClick={() => toggle("done")}>
+          Mark as done
+        </Button>
+        <Button size="small" startIcon={<FactCheckIcon />} aria-expanded={panel === "research"} onClick={() => toggle("research")}>
+          Company check
+        </Button>
+      </Box>
+      {panel === "done" && <FillForm side={side} symbol={symbol} qty={qty} price={price} max={max} fill={fill} close={() => setPanel(null)} />}
+      {panel === "research" && (
+        <Box sx={{ mt: 1.5 }}>
+          <Research symbol={symbol} />
+        </Box>
+      )}
     </Box>
   );
 }
 
 // The two cash inputs and the orders that follow from them, the verdicts and the market.
-function MoneyPlan({ desk, budget, saveBudget, setStyle, busy }) {
-  const { plan, style, mood, horizon } = desk;
-  const term = `${horizon}-term`;
-  const count = (list) => `${list.length} order${list.length === 1 ? "" : "s"}`;
+function MoneyPlan({ desk, budget, saveBudget, setStyle, fill, events, ipos, openTab, busy }) {
+  const { plan, style, mood } = desk;
   const reviews = plan.holds.filter((line) => line.verdict.action === "Review now");
-  const holds = plan.holds.filter((line) => line.verdict.action !== "Review now");
-  const why = ({ line, base, forCash }) => {
+  const waiting = new Set(plan.waits.map((wait) => wait.line.symbol));
+  const holds = plan.holds.filter((line) => line.verdict.action !== "Review now" && !waiting.has(line.symbol));
+  const best = TESTED.plans.find((row) => row.key === style);
+  const [equal, nifty] = ["equal", "nifty"].map((key) => TESTED.plans.find((row) => row.key === key));
+  const keepForTax = plan.reserve + Math.max(0, plan.tax);
+  const { stops, largest } = planRisk(plan, desk.lines, style);
+  const versus = (amount) => (largest[0] > 0 ? `, against ${formatInr(amount)} now` : "");
+  const why = ({ line, qty, base, trim, forCash }) => {
     const { action, reason } = line.verdict;
-    if (!base) {
-      return action === "Review now" ? `Raises the cash you need, and goes first: ${reason}` : `Raises the cash you need: the weakest of what is left (${action.toLowerCase()}, ${term} score ${line.scores?.[horizon]?.score ?? "n/a"}).`;
-    }
-    const lead = action === "Review now" ? `Bad news, and the price has closed under its trailing stop. ${reason}` : reason;
+    const share = (amount) => `${((amount / (plan.capital + budget.need)) * 100).toFixed(0)}%`;
+    if (!base) return action === "Review now" ? `Raises the cash you need, and goes first: ${reason}` : `Raises the cash you need: the weakest of what is left (${action.toLowerCase()}, strength ${line.scores?.mid?.score ?? "unknown"}).`;
+    const lead = trim
+      ? `${share(line.value)} of your money is in this one company, so one bad result would hurt everything. This brings it down to about ${share((line.qty - qty) * line.m.ltp)}, however good it looks.`
+      : action === "Switch"
+      ? `${reason} The money goes into the buys below.`
+      : reason;
     return forCash ? `${lead} More of it goes to raise the cash you need.` : lead;
   };
   const links = (list) =>
@@ -367,11 +440,11 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, busy }) {
       </React.Fragment>
     ));
   const totals = [
-    ["Sell", formatInr(plan.freed), count(plan.sells), tokens.down],
+    ["Sell", formatInr(plan.freed), plural(plan.sells.length, "order"), tokens.down],
+    ["Keep for tax", formatInr(keepForTax), plan.tax < 0 ? `losses save ${formatInr(-plan.tax)}` : plan.reserve > 0 ? "on this year's sales" : "on these sales"],
     ["Take out", formatInr(budget.need - plan.short), plan.short > 0 ? `${formatInr(plan.short)} short` : budget.need > 0 ? "covered" : "nothing needed", plan.short > 0 ? tokens.orange : undefined],
-    ["Buy", formatInr(plan.spent), count(plan.buys), tokens.up],
-    ["Stays in cash", formatInr(plan.idle), plan.spare > 0 && plan.deploy < 1 ? `${Math.round(plan.deploy * 100)}% goes in today` : "unspent"],
-    ["Tax on the sales", `≈ ${formatInr(plan.tax)}`, "estimate, before charges"],
+    ["Buy", formatInr(plan.spent), plural(plan.buys.length, "order"), tokens.up],
+    ["Stays in cash", formatInr(plan.idle), plan.spare > 0 && plan.deploy < 1 ? "half waits, weak market" : `${formatInr(plan.fees)} in charges`],
   ];
 
   return (
@@ -380,12 +453,21 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, busy }) {
         icon={<SavingsIcon />}
         title="Money plan"
         action={<SelectButtons value={style} onChange={setStyle} options={STYLES} label="Holding style" />}
-        info={`Sells: broken trades in full (bad news counts once the price is under its trailing stop) and a third of anything stretched, then whatever raising the cash you need takes, weakest first. Buys: the spare cash goes to today's top ${term} picks, with at most 1% of your capital at risk to each stop, 10% in one stock, 40% in one sector and no order under 2%. In a mixed market only half the spare cash goes in, in a weak one a quarter. Amounts use the latest prices; brokerage and STT are not included.`}
+        info={`Sells first: anything under its trailing stop or too weak to keep (${style === "short" ? "weaker than half the market" : "weaker than 70% of it"}), a third of anything up over 30% in a month, and whatever has grown past a quarter of your money. Then, if you need cash, the weakest of what is left. Buys: the strongest stocks in the Nifty 500, each sized to lose at most 1% of your money at its stop, at most 10% in one stock and 40% in one sector. Charges and tax come out before anything is bought.`}
       />
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: 780, lineHeight: 1.6 }}>
+        Followed every week from {TESTED.from} to {TESTED.to}, after charges and tax, these rules returned about <b style={{ color: tokens.text }}>{Math.round(best.yearly)}% a year</b>, against {Math.round(equal.yearly)}% for holding every
+        Nifty 500 stock equally and {Math.round(nifty.yearly)}% for the Nifty 50. They also fell {-best.fall}% at the worst point. Expect less than that from here: see the track record on the Picks tab.
+      </Typography>
       <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, maxWidth: 560 }}>
-        <MoneyField label="Cash to invest (₹)" value={budget.cash} onChange={(cash) => saveBudget({ ...budget, cash })} helper="Fresh money you can put in" />
+        <MoneyField label="Cash to invest (₹)" value={budget.cash} onChange={(cash) => saveBudget({ ...budget, cash })} helper="Money ready to go in" />
         <MoneyField label="Cash I need (₹)" value={budget.need} onChange={(need) => saveBudget({ ...budget, need })} helper="Money to take out of the portfolio" />
       </Box>
+      {budget.need > 0 && budget.cash - plan.reserve >= 0.99 * budget.need && (
+        <Button size="small" variant="contained" sx={{ mt: 1.5 }} onClick={() => saveBudget({ cash: budget.cash - budget.need, need: 0 })}>
+          I've taken the {formatInr(budget.need)} out
+        </Button>
+      )}
 
       {(budget.cash > 0 || budget.need > 0 || plan.sells.length > 0) && (
         <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(5, minmax(0, 1fr))" }, mt: 2 }}>
@@ -394,17 +476,29 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, busy }) {
           ))}
         </Box>
       )}
+      {plan.capital > 0 && plan.sells.length + plan.buys.length > 0 && (
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5, maxWidth: 780, lineHeight: 1.6 }}>
+          With these orders filled, every stop being hit would cost about{" "}
+          <b style={{ color: tokens.text }}>
+            {formatInr(stops[1])} ({((stops[1] / plan.capital) * 100).toFixed(0)}% of your money)
+          </b>
+          {versus(stops[0])}. Your largest holding opening 20% lower, past its stop, would cost <b style={{ color: tokens.text }}>{formatInr(0.2 * largest[1])}</b>
+          {versus(0.2 * largest[0])}.
+        </Typography>
+      )}
 
       <Box sx={{ display: "grid", gap: 1.25, mt: 2 }}>
-        {plan.short > 0 && <Alert severity="error">Selling every holding that has a price still leaves you {formatInr(plan.short)} short of what you need.</Alert>}
+        {plan.short > 0 && <Alert severity="error">Selling every holding that has a price still leaves you {formatInr(plan.short)} short of what you need, after charges and tax.</Alert>}
+        {busy && (plan.sells.length > 0 || plan.spare > 0) && <Alert severity="info">The market scan is still running, so these orders can change until it finishes.</Alert>}
         {plan.spare > 0 && plan.deploy < 1 && (
           <Alert severity="info">
-            {mood.breadth}: only {mood.above200}% of stocks are above their 200-day average, so the plan invests no more than {Math.round(plan.deploy * 100)}% of the{" "}
-            {formatInr(plan.spare)} spare today and keeps the rest in cash until breadth improves.
+            Only {mood.above200}% of stocks are above their 200-day average. The plan invests half of the {formatInr(plan.spare)} now and holds the rest until more than 40% are.
           </Alert>
         )}
-        {plan.spare > 0 && !plan.buys.length && (
-          <Alert severity="info">{busy ? "Buy orders appear as the market scan loads." : `Nothing clears the bar for ${term} buying today, so the spare cash waits. No setup is also an answer.`}</Alert>
+        {plan.spare > 0 && !plan.buys.length && !busy && (
+          <Alert severity="info">
+            {plan.spare < 0.02 * plan.capital ? "What's left over is too small for an order worth its charges, so it stays in cash." : "Nothing new clears the bar today, so the spare cash waits. No setup is also an answer."}
+          </Alert>
         )}
 
         {plan.sells.map((sale) => (
@@ -414,6 +508,11 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, busy }) {
             chip={sale.all ? `Sell all ${sale.qty}` : `Sell ${sale.qty} of ${sale.line.qty}`}
             symbol={sale.line.symbol}
             amount={sale.amount}
+            side="sell"
+            qty={sale.qty}
+            price={sale.line.m.ltp}
+            max={sale.line.qty}
+            fill={fill}
           >
             <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
               {why(sale)}
@@ -424,20 +523,45 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, busy }) {
           </Order>
         ))}
 
-        {plan.buys.map(({ stock, qty, amount, plan: levels, add }) => (
-          <Order key={`buy-${stock.symbol}`} tone="up" chip={add ? `Add ${qty}` : `Buy ${qty}`} symbol={stock.symbol} amount={amount}>
-            <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
-              {add ? "Adding to your holding" : stock.name}: {term} score {stock.scores[horizon].score} ({stock.scores[horizon].label.toLowerCase()}). Stop{" "}
-              {rupees(levels.stop)} ({pctFrom(levels.stop, levels.entry)}), target {rupees(levels.target)} ({pctFrom(levels.target, levels.entry)});{" "}
-              {formatInr(qty * (levels.entry - levels.stop))} at risk if the stop is hit.
-            </Typography>
-          </Order>
-        ))}
+        {plan.buys.map(({ stock, qty, amount, plan: levels, add }) => {
+          const results = dueResults(events.get(stock.symbol));
+          return (
+            <Order key={`buy-${stock.symbol}`} tone="up" chip={add ? `Add ${qty}` : `Buy ${qty}`} symbol={stock.symbol} amount={amount} side="buy" qty={qty} price={levels.entry} fill={fill}>
+              <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
+                {add ? "Adding to your holding" : `${stock.name}, ${stock.sector}`}: stronger than {stock.scores.mid.score}% of the market. Set a stop at <b>{rupees(levels.stop)}</b> ({pctFrom(levels.stop, levels.entry)}) as soon as it fills: you
+                lose about {formatInr(qty * (levels.entry - levels.stop))} if it is hit. No target: raise the stop as it climbs. A good three months would take it to about {rupees(tradePlan(stock.m, "mid").target)}.
+              </Typography>
+              {results && (
+                <Typography variant="body2" sx={{ mt: 0.5, color: tokens.orange }}>
+                  Results are due on {istDay(results.date)}, so it can gap either way. The tests bought regardless; wait for them if a gap would shake you out.
+                </Typography>
+              )}
+            </Order>
+          );
+        })}
 
+        {ipos
+          // A mainboard lot costs under ₹15,000. An SME one needs over ₹2 lakh, so only with the cash for it.
+          .filter((ipo) => ipo.status.phase === "open" && ipo.plan.verdict.tone === "up" && (!ipo.sme || ipo.plan.amount <= budget.cash))
+          .map((ipo) => (
+            <Alert key={ipo.key} severity="success">
+              <b>Apply for the {ipo.name} IPO, {ipo.status.label === "Closes today" ? "which closes today" : `open until ${istDay(ipo.close)}`}:</b> {plural(ipo.plan.lots, "lot")}, {formatInr(ipo.plan.amount)}. It is {timesOver(ipo.subscription)} subscribed, and most issues in that much
+              demand opened higher. The money is only blocked in your bank until the allotment{ipo.allotment ? ` on ${istDay(ipo.allotment)}` : ""}, so it doesn't change the orders above.{" "}
+              <Button color="inherit" size="small" onClick={() => openTab("ipos")} sx={{ p: 0, minWidth: 0, verticalAlign: "baseline", textDecoration: "underline" }}>
+                See IPOs
+              </Button>
+            </Alert>
+          ))}
+
+        {plan.waits.map(({ line, tax }) => (
+          <Alert key={line.symbol} severity="info">
+            <b>{line.symbol}:</b> worth switching out of, but {plural(tax.turning.qty, "share")} turn long-term on {istDay(tax.longOn)}. Holding {plural(tax.days, "more day")} saves about {formatInr(tax.saving)} in tax, so the plan waits.
+          </Alert>
+        ))}
         {reviews.length > 0 && (
           <Alert severity="warning">
-            <b>Read the news before acting:</b> {links(reviews)}. Bad news or a sharp fall flagged {reviews.length === 1 ? "it" : "them"}, but the price is still
-            above the trailing stop, so the plan doesn't sell on headlines alone. If you need cash, {reviews.length === 1 ? "it goes" : "they go"} first.
+            <b>Read the news before acting:</b> {links(reviews)}. Bad news or a sharp fall flagged {reviews.length === 1 ? "it" : "them"}, but {reviews.length === 1 ? "it was" : "they were"} strong going in, so the plan doesn't sell on that
+            alone. If you need cash, {reviews.length === 1 ? "it goes" : "they go"} first.
           </Alert>
         )}
         {holds.length > 0 && (
@@ -450,20 +574,137 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, busy }) {
   );
 }
 
+// The plan's order for one holding, in a few words.
 const orderOf = (plan, line) => {
-  const sale = plan.sells.find((order) => order.line.symbol === line.symbol);
-  const buy = plan.buys.find((order) => order.stock.symbol === line.symbol);
-  if (sale) return `Money plan: sell ${sale.all ? `all ${line.qty}` : `${sale.qty} of ${line.qty}`} shares (≈ ${formatInr(sale.amount)})`;
-  return buy ? `Money plan: buy ${buy.qty} more (≈ ${formatInr(buy.amount)})` : "Money plan: hold";
+  const sale = plan.sells.find((order) => order.line.symbol === line?.symbol);
+  const buy = plan.buys.find((order) => order.stock.symbol === line?.symbol);
+  if (sale) return `sell ${sale.all ? `all ${line.qty.toLocaleString("en-IN")}` : `${sale.qty.toLocaleString("en-IN")} of ${line.qty.toLocaleString("en-IN")}`} (≈ ${formatInr(sale.amount)})`;
+  return buy ? `buy ${buy.qty.toLocaleString("en-IN")} more (≈ ${formatInr(buy.amount)})` : "hold";
 };
 
-// Everything behind one holding's call: the verdict and the money plan's order for it, the tax if it
-// were sold today, the levels that would change the call, valuation and delivery, and what is coming.
-function HoldingSheet({ line, quotes, events, order, nifty }) {
+/* ---------- checks on the data behind the orders ---------- */
+
+function DataChecks({ desk, holdings, change, market, quotes, records }) {
+  const rows = desk.lines.flatMap((line) => {
+    const { symbol, m } = line;
+    const quote = quotes?.[symbol];
+    const stale = m && market.session && Date.parse(market.session) - Date.parse(m.session) > 5 * DAY;
+    return [
+      stale && { key: `${symbol}-stale`, text: <><b>{symbol}</b> last traded on {istDay(Date.parse(m.session))}. It may be suspended, renamed or delisted, so its price and verdict are out of date.</> },
+      m && !stale && quote?.price && Math.abs(quote.price / m.ltp - 1) > 0.03 && {
+        key: `${symbol}-price`,
+        text: <><b>{symbol}</b> is {rupees(m.ltp)} on the price chart but {rupees(quote.price)} on the quote page. Check your broker's price before acting on its orders.</>,
+      },
+      ...line.lots.map((lot, index) => {
+        const issue = lotIssue(lot, market.history[symbol], records?.[symbol]?.splits);
+        if (!issue) return null;
+        return {
+          key: `${symbol}-${index}`,
+          text: issue.fix ? (
+            <>
+              <b>{symbol}</b> had a {issue.since.map((x) => `${x.title} on ${fullDay(x.date)}`).join(" and a ")}, after your buy of {fullDay(lot.date)}. {rupees(lot.avg)} is a price from before it, so your {plural(lot.qty, "share")} should now be{" "}
+              {plural(issue.fix.qty, "share")} at {rupees(issue.fix.avg)}. Check the count with your broker.
+            </>
+          ) : issue.changed ? (
+            <>
+              <b>{symbol}</b>'s shares changed on {fullDay(issue.changed)}, after your buy of {fullDay(lot.date)}, and its price dropped with them: usually a demerger. Part of your {rupees(lot.avg)} now belongs to the new company's shares, so the gain, tax and orders
+              shown for it are off. Enter the split cost your broker shows, and add the new shares as a holding of their own.
+            </>
+          ) : (
+            <>
+              <b>{symbol}</b>: you entered {rupees(lot.avg)} for {fullDay(lot.date)}, but it traded at {rupees(issue.low)} to {rupees(issue.high)} that day. Check the date and the price.
+            </>
+          ),
+          fix: issue.fix && (() => change({ holdings: holdings.map((h) => (h === lot ? issue.fix : h)) }, `Changed ${symbol} to ${plural(issue.fix.qty, "share")} at ${rupees(issue.fix.avg)}`)),
+        };
+      }),
+    ].filter(Boolean);
+  });
+  if (!rows.length) return null;
+  return (
+    <Alert severity="warning">
+      <b>Check your data.</b> The figures and orders below are only as right as {rows.length === 1 ? "this" : "these"}:
+      <Box component="ul" sx={{ m: 0, mt: 0.75, pl: 2.25, display: "grid", gap: 0.5 }}>
+        {rows.map(({ key, text, fix }) => (
+          <li key={key}>
+            {text}{" "}
+            {fix && (
+              <Button color="inherit" size="small" variant="outlined" onClick={fix} sx={{ py: 0, ml: 0.5 }}>
+                Fix it
+              </Button>
+            )}
+          </li>
+        ))}
+      </Box>
+    </Alert>
+  );
+}
+
+// Every buy behind a holding, oldest first (the order they are sold in). Dates can be filled in here.
+function Lots({ line, holdings, change }) {
+  return (
+    <Box sx={{ overflowX: "auto" }}>
+      <Table size="small" sx={{ "& td, & th": { px: "4px !important", py: 0.6, whiteSpace: "nowrap" } }}>
+        <TableHead>
+          <TableRow>
+            <TableCell>Bought on</TableCell>
+            <TableCell align="right">Shares</TableCell>
+            <TableCell align="right">Price</TableCell>
+            <TableCell align="right">Gain</TableCell>
+            <TableCell />
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {line.lots.map((lot, index) => {
+            const gain = lot.qty * (line.m.ltp - lot.avg);
+            const longOn = lot.date && longFrom(lot.date);
+            return (
+              <TableRow key={`${lot.date}-${index}`}>
+                <TableCell>
+                  {/* Saved on leaving the field: a date typed by keyboard passes through years like 0002. */}
+                  <TextField
+                    type="date"
+                    size="small"
+                    variant="standard"
+                    defaultValue={lot.date || ""}
+                    onBlur={(event) => {
+                      const date = event.target.value || undefined;
+                      if (date !== lot.date) change({ holdings: holdings.map((h) => (h === lot ? { ...lot, date } : h)) }, `Changed a ${line.symbol} buy date`);
+                    }}
+                    inputProps={{ max: istDate(Date.now()), "aria-label": `Buy date of ${line.symbol}, lot ${index + 1}` }}
+                    sx={{ "& input": { fontSize: 13, py: 0.25 } }}
+                  />
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    {!lot.date ? "add a date for the tax" : Date.now() < longOn ? `long-term from ${fullDay(istDate(longOn))}` : "long-term"}
+                  </Typography>
+                </TableCell>
+                <TableCell align="right">{lot.qty.toLocaleString("en-IN")}</TableCell>
+                <TableCell align="right">{rupees(lot.avg)}</TableCell>
+                <TableCell align="right" sx={{ color: signed(gain), fontWeight: 700 }}>
+                  {formatInr(gain)}
+                </TableCell>
+                <TableCell align="right">
+                  <IconButton size="small" aria-label={`Remove this ${line.symbol} buy`} onClick={() => change({ holdings: holdings.filter((h) => h !== lot) }, `Removed a ${line.symbol} buy`)}>
+                    <DeleteOutlineIcon fontSize="small" />
+                  </IconButton>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </Box>
+  );
+}
+
+// Everything behind one holding's call: the verdict and the money plan's order for it, the tax if it were
+// sold today, the levels that would change the call, the buys, valuation, the company, and what is coming.
+function HoldingSheet({ line, desk, quotes, events, dividends, holdings, change, fill }) {
   const { m, verdict } = line;
-  const stop = trailingStop(m);
-  const { target } = tradePlan(m, "near");
-  const ratio = m.ltp > stop ? (target - m.ltp) / (m.ltp - stop) : null;
+  const { mood: nifty, plan, style, year } = desk;
+  const [selling, setSelling] = useState(false);
+  const stop = trailingStop(m, style);
+  const { target } = tradePlan(m, "mid");
   const quote = quotes?.[line.symbol];
   const heading = (text) => (
     <Typography variant="overline" color="text.secondary" display="block" sx={{ lineHeight: 2 }}>
@@ -472,20 +713,20 @@ function HoldingSheet({ line, quotes, events, order, nifty }) {
   );
 
   return (
-    <Box sx={{ p: { xs: 1.5, md: 2.25 }, display: "grid", gap: 2.5, gridTemplateColumns: { xs: "1fr", md: "1.2fr 1fr 1fr" }, bgcolor: "rgba(148,163,184,0.04)", borderRadius: "12px", mb: 1 }}>
+    <Box sx={{ p: { xs: 1.5, md: 2.25 }, display: "grid", gap: 2.5, gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "1.2fr 1fr 1fr" }, bgcolor: "rgba(148,163,184,0.04)", borderRadius: "12px", mb: 1, whiteSpace: "normal" }}>
       <Box sx={{ minWidth: 0 }}>
         {heading("The call")}
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
           <VerdictChip verdict={verdict} />
           <Typography variant="body2" fontWeight={700}>
-            {order}
+            Money plan: {orderOf(plan, line)}
           </Typography>
         </Box>
         <Typography variant="body2" sx={{ mt: 0.75, lineHeight: 1.55 }}>
           {verdict.reason}
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1, lineHeight: 1.55 }}>
-          <b>Sold in full today:</b> {taxNote(saleTax(line, line.qty, m.ltp))}
+          <b>Sold in full today:</b> {taxNote(saleTax(line, line.qty, m.ltp, Date.now(), year))}
         </Typography>
         {events.length > 0 && (
           <Box sx={{ mt: 1 }}>
@@ -504,27 +745,21 @@ function HoldingSheet({ line, quotes, events, order, nifty }) {
 
       <Box sx={{ minWidth: 0 }}>
         {heading("Levels from here")}
-        {m.glitch ? (
+        {m.glitch || m.young ? (
           <Typography variant="body2" color="text.secondary">
-            Withheld until the price history settles.
+            {m.young ? "None yet: stops and averages need 60 sessions of prices." : "Withheld until five sessions have followed the change to its shares."}
           </Typography>
         ) : (
           <>
             <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: "1fr 1fr" }}>
               <Level label="Trailing stop" value={rupees(stop)} hint={pctFrom(stop, m.ltp)} color={tokens.down} />
-              <Level label="3-week target" value={rupees(target)} hint={pctFrom(target, m.ltp)} color={tokens.up} />
-              <Level
-                label="Reward : risk"
-                value={ratio == null ? "—" : `${ratio.toFixed(1)} : 1`}
-                hint={ratio == null ? "below the stop" : ratio < 1 ? "risk exceeds reward" : "reward vs risk"}
-                color={ratio == null || ratio < 1 ? tokens.orange : undefined}
-              />
-              <Level label="From 52-week high" value={formatPercent(m.fromHigh)} />
+              <Level label="A good 3 months" value={rupees(target)} hint={pctFrom(target, m.ltp)} color={tokens.up} />
               <Level label="50-day average" value={rupees(m.sma50)} hint={pctFrom(m.sma50, m.ltp)} />
               <Level label="200-day average" value={m.sma200 == null ? "—" : rupees(m.sma200)} hint={m.sma200 == null ? "under 200 sessions" : pctFrom(m.sma200, m.ltp)} />
             </Box>
             <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1, lineHeight: 1.5 }}>
-              Your P&L at the stop: {formatInr(line.qty * (stop - line.avg))}. At the target: {formatInr(line.qty * (target - line.avg))}. Now: {formatInr(line.pnl)}.
+              Your P&L now: {formatInr(line.pnl)}. At the stop: {formatInr(line.qty * stop - line.cost)}. {dividends >= 1 && `Dividends since you bought: about ${formatInr(dividends)}, not in the P&L. `}
+              {formatPercent(m.fromHigh)} from the 52-week high.
             </Typography>
           </>
         )}
@@ -544,60 +779,79 @@ function HoldingSheet({ line, quotes, events, order, nifty }) {
         </Typography>
       </Box>
 
+      <Box sx={{ gridColumn: { md: "1 / 2" }, minWidth: 0 }}>
+        {heading(line.lots.length > 1 ? "Your buys, oldest first" : "Your buy")}
+        <Lots line={line} holdings={holdings} change={change} />
+      </Box>
+      <Box sx={{ gridColumn: { md: "2 / -1" }, minWidth: 0 }}>
+        {heading("The company")}
+        <Research symbol={line.symbol} />
+      </Box>
+
       {line.catalysts.length > 0 && (
         <Box sx={{ gridColumn: "1 / -1" }}>
           <Catalysts items={line.catalysts} limit={3} />
         </Box>
       )}
-      <Box sx={{ gridColumn: "1 / -1", display: "flex", gap: 1, flexWrap: "wrap" }}>
-        <Button size="small" variant="contained" component={Link} to={stockPath(line.symbol)}>
-          Full analysis
-        </Button>
-        <CopyButton text={() => stockPrompt({ stock: line, m, scores: line.scores, catalysts: line.catalysts, position: line })}>Copy AI prompt</CopyButton>
+      <Box sx={{ gridColumn: "1 / -1" }}>
+        <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+          <Button size="small" variant="contained" component={Link} to={stockPath(line.symbol)}>
+            Full analysis
+          </Button>
+          <Button size="small" variant="outlined" aria-expanded={selling} onClick={() => setSelling(!selling)}>
+            Record a sale
+          </Button>
+          <CopyButton text={() => stockPrompt({ stock: line, m, scores: line.scores, catalysts: line.catalysts, position: line })}>Copy AI prompt</CopyButton>
+        </Box>
+        {selling && <FillForm side="sell" symbol={line.symbol} qty={line.qty} price={m.ltp} max={line.qty} fill={fill} close={() => setSelling(false)} />}
       </Box>
     </Box>
   );
 }
 
-function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveBudget, setStyle }) {
-  const { summary, lines, style, plan, mood } = desk;
-  const short = style === "short";
+function PortfolioTab({ desk, book, change, fill, saveBudget, saveTax, market, feeds, quotes, records, busy, setStyle, openTab }) {
+  const { summary, lines, style } = desk;
+  const { holdings, trades, budget, tax } = book;
   const [open, setOpen] = useState(null);
-  const planCard = <MoneyPlan desk={desk} budget={budget} saveBudget={saveBudget} setStyle={setStyle} busy={busy} />;
+  const planCard = <MoneyPlan desk={desk} budget={budget} saveBudget={saveBudget} setStyle={setStyle} fill={fill} events={feeds.events} ipos={feeds.ipos.live} openTab={openTab} busy={busy} />;
+  const taxCard = <TaxYear desk={desk} tax={tax} saveTax={saveTax} trades={trades} change={change} />;
   if (!holdings.length) {
     return (
       <Box sx={{ display: "grid", gap: 2.5, gridTemplateColumns: "minmax(0, 1fr)" }}>
-        <ManageHoldings holdings={holdings} save={save} />
+        <ManageHoldings book={book} change={change} />
         {planCard}
+        {trades.length > 0 && taxCard}
       </Box>
     );
   }
 
   const held = lines.filter((line) => line.verdict);
-  const trendOf = (line) => (short ? line.scores.near : line.scores.mid || line.scores.near);
-  const rated = held.filter(trendOf);
+  const rated = held.filter((line) => line.scores.mid);
   const weight = rated.reduce((total, line) => total + line.weight, 0);
-  const health = weight ? Math.round(rated.reduce((total, line) => total + line.weight * trendOf(line).score, 0) / weight) : null;
-  const atStake = held.filter((line) => !line.m.glitch).reduce((total, line) => total + line.qty * Math.max(0, line.m.ltp - trailingStop(line.m)), 0);
+  const strength = weight ? Math.round(rated.reduce((total, line) => total + line.weight * line.scores.mid.score, 0) / weight) : null;
+  const paid = new Map(lines.map((line) => [line.symbol, dividendsSince(line.lots, records?.[line.symbol])]));
+  const dividends = [...paid.values()].reduce((sum, amount) => sum + amount, 0);
+  // On weekends and holidays the latest price is not today's.
+  const priceDay = held.reduce((latest, line) => (line.m.day > latest ? line.m.day : latest), "");
+  const exToday = held.reduce((sum, line) => sum + (line.m.day === priceDay ? dividendsOn(priceDay, line.lots, records?.[line.symbol]) : 0), 0);
+  const atStake = planRisk(desk.plan, lines, style).stops[0];
   const alerts = held
     .flatMap((line) => line.catalysts.filter((item) => recency(item.date) > 0).map((item) => ({ ...item, symbolTag: line.symbol })))
     .sort((a, b) => b.date - a.date);
   const coming = held.flatMap((line) => (feeds.events.get(line.symbol) || []).map((event) => ({ ...event, symbol: line.symbol }))).sort((a, b) => a.date - b.date);
   const results = coming.filter((event) => /results/.test(event.title) && event.date < Date.now() + 7 * DAY);
   const flags = [
-    lines[0]?.weight > 25 && lines.length > 1 && `${lines[0].symbol} is ${lines[0].weight.toFixed(0)}% of the portfolio, so one bad result there moves everything.`,
-    summary.sectors[0]?.weight > 40 && lines.filter((line) => line.sector === summary.sectors[0].sector).length > 1 && `${summary.sectors[0].sector} makes up ${summary.sectors[0].weight.toFixed(0)}% of the portfolio.`,
-    summary.unpriced > 0 && !busy && `${summary.unpriced} holding${summary.unpriced === 1 ? " has" : "s have"} no usable price history (wrong NSE symbol, or listed in the last three months) and ${summary.unpriced === 1 ? "is" : "are"} left out of the totals.`,
-    results.length > 0 &&
-      `Results due within a week: ${results.map((event) => `${event.symbol} on ${istDay(event.date)}`).join(", ")}. A short-term trade held through results can gap either way: book some profit or tighten the stop before.`,
+    summary.sectors[0]?.weight > 40 && lines.filter((line) => line.sector === summary.sectors[0].sector).length > 1 && `${summary.sectors[0].sector} makes up ${summary.sectors[0].weight.toFixed(0)}% of the portfolio, so the plan won't add to it.`,
+    summary.unpriced > 0 && !busy && `No prices found for ${lines.filter((line) => !line.m).map((line) => line.symbol).join(", ")}, so ${summary.unpriced === 1 ? "it is" : "they are"} left out of the totals. Check the NSE symbol: a company that changed its name often changed that too.`,
+    results.length > 0 && `Results due within a week: ${results.map((event) => `${event.symbol} on ${istDay(event.date)}`).join(", ")}. A stock can open well past its stop on results: trim beforehand if you couldn't sit through that.`,
   ].filter(Boolean);
 
   return (
     <Box sx={{ display: "grid", gap: 2.5, gridTemplateColumns: "minmax(0, 1fr)" }}>
       <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", md: "repeat(5, minmax(0, 1fr))" } }}>
-        <Tile icon={<AccountBalanceWalletIcon />} label="Current value" value={formatInr(summary.value)} hint={`${formatInr(summary.cost)} invested · ${holdings.length} holding${holdings.length === 1 ? "" : "s"}`} />
-        <Tile icon={<TrendingUpIcon />} color={signed(summary.pnl)} label="Total P&L" value={formatInr(summary.pnl)} valueColor={signed(summary.pnl)} hint={formatPercent(summary.pnlPct)} />
-        <Tile icon={<ShowChartIcon />} color={signed(summary.day)} label="Today" value={formatInr(summary.day)} valueColor={signed(summary.day)} hint={formatPercent(summary.dayPct)} />
+        <Tile icon={<AccountBalanceWalletIcon />} label="Current value" value={formatInr(summary.value)} hint={`${formatInr(summary.cost)} invested · ${plural(lines.length, "stock")}`} />
+        <Tile icon={<TrendingUpIcon />} color={signed(summary.pnl)} label="Total P&L" value={formatInr(summary.pnl)} valueColor={signed(summary.pnl)} hint={`${formatPercent(summary.pnlPct)}${dividends >= 1 ? ` · +${formatInr(dividends)} dividends` : ""}`} />
+        <Tile icon={<ShowChartIcon />} color={signed(summary.day)} label={!priceDay || priceDay === istDate(Date.now()) ? "Today" : `On ${istDay(Date.parse(priceDay))}`} value={formatInr(summary.day)} valueColor={signed(summary.day)} hint={`${formatPercent(summary.dayPct)}${exToday >= 1 ? ` · not counting ${formatInr(exToday)} of dividends that came off the price` : ""}`} />
         <Tile
           icon={<TrendingDownIcon />}
           color={tokens.down}
@@ -605,18 +859,20 @@ function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveB
           value={formatInr(-atStake)}
           valueColor={atStake > 0 ? tokens.down : undefined}
           hint={summary.value ? `${((atStake / summary.value) * 100).toFixed(1)}% of the portfolio` : ""}
-          info="What the portfolio would give back from today's prices if every holding closed at its trailing stop (the 20-day high less three average daily ranges). Your open risk: keep it to a loss you could take in one bad week."
+          info={`What the portfolio would give back from today's prices if every holding closed at its trailing stop (the 20-day high less ${style === "long" ? "eight" : "five"} average daily ranges). Your open risk: keep it to a loss you could take in one bad month.`}
         />
         <Tile
           icon={<RuleIcon />}
           color={tokens.violet}
-          label="Trend health"
-          value={health == null ? "—" : `${health} / 100`}
-          valueColor={health == null ? undefined : biasColor(health)}
-          info={`The ${short ? "near" : "mid"}-term score of your holdings, weighted by how much of the portfolio each one is. Above 55 means most of your money sits in ${short ? "stocks with near-term momentum" : "uptrends"}.`}
+          label="Strength"
+          value={strength == null ? "—" : `${strength} / 100`}
+          valueColor={strength == null ? undefined : biasColor(strength)}
+          hint={strength == null ? "" : strength >= 65 ? "money in strong stocks" : strength >= 50 ? "about average" : "money in weak stocks"}
+          info="The mid-term score of your holdings, weighted by how much of the portfolio each one is: how many stocks out of 100 your average rupee is stronger than."
         />
       </Box>
 
+      <DataChecks desk={desk} holdings={holdings} change={change} market={market} quotes={quotes} records={records} />
       {flags.map((flag) => (
         <Alert key={flag} severity="warning">
           {flag}
@@ -629,10 +885,10 @@ function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveB
         <CardTitle
           icon={<AccountBalanceWalletIcon />}
           title="Holdings"
-          info="Scores are the near, mid and far-term readings out of 100. The verdict is a rule on top of them, for the holding style picked in the money plan: worst news first, then broken trends or stops, then stretched prices. Click a holding for its decision sheet."
+          info="Scores are the near, mid and far-term readings: 80 means stronger than about 80% of the market. The verdict is a rule on top, for the holding style picked in the money plan: bad news first, then the trailing stop, then the mid-term score. Click a holding for its decision sheet, its separate buys and to record a sale."
         />
         <Box sx={{ overflowX: "auto", mx: -1 }}>
-          <Table size="small" sx={{ "& td, & th": { px: 1 } }}>
+          <Table size="small" sx={tableSx}>
             <TableHead>
               <TableRow>
                 <TableCell>Stock</TableCell>
@@ -658,12 +914,13 @@ function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveB
                       sx={{ cursor: line.verdict ? "pointer" : "default", animationDelay: `${index * 30}ms`, "& td": { py: 1.1, whiteSpace: "nowrap", ...(expanded && { borderBottom: 0 }) } }}
                     >
                       <TableCell>
-                        <StockName stock={line} />
+                        <StockName stock={line} width={{ xs: 110, md: 190 }} />
                       </TableCell>
                       <TableCell align="right">
                         {line.qty.toLocaleString("en-IN")}
                         <Typography variant="caption" color="text.secondary" display="block">
                           {rupees(line.avg)}
+                          {line.lots.length > 1 && ` · ${line.lots.length} buys`}
                         </Typography>
                       </TableCell>
                       <TableCell align="right">
@@ -700,6 +957,11 @@ function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveB
                                 {line.verdict.levelLabel} {rupees(line.verdict.level)}
                               </Typography>
                             )}
+                            {orderOf(desk.plan, line) !== "hold" && (
+                              <Typography variant="caption" display="block" sx={{ color: tokens.orange, fontWeight: 700 }}>
+                                Plan: {orderOf(desk.plan, line).replace(/ \(.*/, "")}
+                              </Typography>
+                            )}
                           </>
                         ) : (
                           <Typography variant="caption" color="text.secondary">
@@ -713,7 +975,7 @@ function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveB
                           aria-label={`Remove ${line.symbol}`}
                           onClick={(event) => {
                             event.stopPropagation();
-                            save(holdings.filter((h) => h.symbol !== line.symbol));
+                            change({ holdings: holdings.filter((h) => h.symbol !== line.symbol) }, `Removed ${line.symbol}`);
                           }}
                         >
                           <DeleteOutlineIcon fontSize="small" />
@@ -736,8 +998,9 @@ function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveB
                     {line.verdict && (
                       <TableRow>
                         <TableCell colSpan={8} sx={{ py: 0, ...(!expanded && { borderBottom: 0 }) }}>
-                          <Collapse in={expanded} unmountOnExit>
-                            <HoldingSheet line={line} quotes={quotes} events={feeds.events.get(line.symbol) || []} order={orderOf(plan, line)} nifty={mood} />
+                          {/* On a phone the table is wider than the screen; the sheet stays as wide as the screen. */}
+                          <Collapse in={expanded} unmountOnExit sx={{ position: { xs: "sticky", md: "static" }, left: 0, width: { xs: "calc(100vw - 88px)", md: "auto" } }}>
+                            <HoldingSheet line={line} desk={desk} quotes={quotes} events={feeds.events.get(line.symbol) || []} dividends={paid.get(line.symbol)} holdings={holdings} change={change} fill={fill} />
                           </Collapse>
                         </TableCell>
                       </TableRow>
@@ -757,7 +1020,7 @@ function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveB
               icon={<CampaignIcon />}
               color={tokens.orange}
               title="Coming up and in the news"
-              info="Ex-dates and announced board meetings for the stocks you hold, then exchange filings, bulk and block deals, and headlines from the last ten days that name them. Board meetings come from the filings this browser has seen."
+              info="Ex-dates and announced board meetings for the stocks you hold, then exchange filings, bulk and block deals, and headlines from the last ten days that name them."
             />
             {coming.length > 0 && (
               <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, mb: alerts.length ? 1 : 0 }}>
@@ -801,14 +1064,15 @@ function PortfolioTab({ desk, holdings, save, feeds, quotes, busy, budget, saveB
         </Grid>
       </Grid>
 
-      <ManageHoldings holdings={holdings} save={save} />
+      {taxCard}
+      <ManageHoldings book={book} change={change} />
     </Box>
   );
 }
 
 /* ---------- picks ---------- */
 
-function PickCard({ stock, place, horizon, owned, portfolioValue }) {
+function PickCard({ stock, place, horizon, held, portfolioValue }) {
   const view = stock.scores[horizon];
   const color = biasColor(view.score);
   const parts = view.parts.filter((part) => part.weight > 0 && part.detail);
@@ -827,7 +1091,7 @@ function PickCard({ stock, place, horizon, owned, portfolioValue }) {
           <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", mt: 0.5 }}>
             <Chip size="small" variant="outlined" label={stock.sector} sx={{ height: 20, fontSize: 11 }} />
             <Chip size="small" variant="outlined" label={CAPS[stock.cap]} sx={{ height: 20, fontSize: 11 }} />
-            {owned && <Chip size="small" color="primary" label="You own it" sx={{ height: 20, fontSize: 11, fontWeight: 800 }} />}
+            {held > 0 && <Chip size="small" color="primary" label="You own it" sx={{ height: 20, fontSize: 11, fontWeight: 800 }} />}
           </Box>
         </Box>
         <Box sx={{ textAlign: "right", flexShrink: 0 }}>
@@ -866,7 +1130,7 @@ function PickCard({ stock, place, horizon, owned, portfolioValue }) {
         )}
       </Box>
 
-      <Plan m={stock.m} horizon={horizon} portfolioValue={portfolioValue} />
+      <Plan stock={stock} horizon={horizon} portfolioValue={portfolioValue} held={held} />
 
       {fresh.length > 0 && <Catalysts items={fresh} limit={2} />}
 
@@ -880,11 +1144,88 @@ function PickCard({ stock, place, horizon, owned, portfolioValue }) {
   );
 }
 
+// How the rules did when replayed over the past, and why that flatters them.
+function TrackRecord() {
+  const [open, setOpen] = useState(false);
+  const percent = (value) => `${value > 0 ? "+" : ""}${Math.round(value)}%`;
+  return (
+    <Paper variant="glass" sx={{ p: 2.5, mb: 2.5 }}>
+      <CardTitle
+        icon={<FactCheckIcon />}
+        color={tokens.cyan}
+        title="Do these rules work?"
+        action={
+          <Button size="small" variant="outlined" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Hide" : "Show"} the track record
+          </Button>
+        }
+      />
+      <Typography variant="body2" sx={{ lineHeight: 1.6, maxWidth: 820 }}>
+        They did on the past {TESTED.years.length} years of prices, which is the most anyone can say. The money plan's own code was replayed week by week from {TESTED.from} to {TESTED.to} over every stock in the Nifty 500 at the time, including the ones
+        dropped since, buying at the next open and paying charges, 0.1% slippage and tax.
+      </Typography>
+      <Collapse in={open} unmountOnExit>
+        <Box sx={{ overflowX: "auto", mx: -1, mt: 1.5 }}>
+          <Table size="small" sx={tableSx}>
+            <TableHead>
+              <TableRow>
+                <TableCell />
+                <TableCell align="right">A year</TableCell>
+                <TableCell align="right">Deepest fall</TableCell>
+                {TESTED.years.map((year) => (
+                  <TableCell key={year} align="right">
+                    {year}
+                  </TableCell>
+                ))}
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {TESTED.plans.map((row) => (
+                <TableRow key={row.key}>
+                  <TableCell sx={{ fontWeight: row.range ? 700 : 400 }}>{row.label}</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 800 }}>
+                    {percent(row.yearly)}
+                    {row.range && (
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        {Math.round(row.range[0])} to {Math.round(row.range[1])}%
+                      </Typography>
+                    )}
+                  </TableCell>
+                  <TableCell align="right" sx={{ color: tokens.down }}>
+                    {row.fall}%
+                  </TableCell>
+                  {row.years.map((value, index) => (
+                    <TableCell key={TESTED.years[index]} align="right" sx={{ color: signed(value) }}>
+                      {percent(value)}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Box>
+        <Box component="ul" sx={{ m: 0, mt: 1.5, pl: 2.5, display: "grid", gap: 0.5 }}>
+          {[
+            "Expect less from here. The rules were chosen on these same years, and any rule looks best on the data it was picked from.",
+            "The lead was smaller in 2024 to 2026 than in 2021 to 2023, and the short-term style lost money in 2025.",
+            "The falls are real. The plan dropped about twice as far as the Nifty at its worst, and nothing like 2008 or March 2020 is in the test.",
+            "Each figure is the middle of 24 runs that each hid 30% of the stocks at random; the small range shows the middle 80% of them. Dividends are left out everywhere. The Nifty and equal-amounts rows pay no charges or tax.",
+            "News, filings and company accounts could not be tested. They only ever stop a buy or raise a warning.",
+          ].map((text) => (
+            <Typography key={text} component="li" variant="body2" color="text.secondary" sx={{ lineHeight: 1.55 }}>
+              {text}
+            </Typography>
+          ))}
+        </Box>
+      </Collapse>
+    </Paper>
+  );
+}
+
 function PicksTab({ desk, holdings, market }) {
-  const [key, setKey] = useState("near");
+  const [key, setKey] = useState("mid");
   const [cap, setCap] = useState("all");
   const horizon = HORIZONS.find((h) => h.key === key);
-  const owned = new Set(holdings.map((h) => h.symbol));
   const picks = useMemo(() => topPicks(cap === "all" ? desk.stocks : desk.stocks.filter((stock) => stock.cap === cap), key, 12), [desk.stocks, key, cap]);
 
   return (
@@ -897,14 +1238,16 @@ function PicksTab({ desk, holdings, market }) {
         <b style={{ color: tokens.text }}>
           {horizon.title} · {horizon.span.toLowerCase()}.
         </b>{" "}
-        {horizon.method} Only liquid stocks (₹5 Cr+ traded a day) already in an uptrend and scoring 60 or more are listed.
+        {horizon.method} Listed only if it scores 70 or more, trades over ₹5 Cr a day, is above its 200-day average and trailing stop but not over 20% above its 50-day average, and has no fresh crash or serious bad news. In testing, the
+        top 12 beat the average stock by {TESTED.picks[key].lead}% over {{ near: "three weeks", mid: "three months", far: "a year" }[key]}, and did so in {TESTED.picks[key].ahead}% of weeks.
       </Typography>
+      <TrackRecord />
 
       {picks.length ? (
         <Grid container spacing={2.5}>
           {picks.map((stock, index) => (
             <Grid item xs={12} md={6} lg={4} key={stock.symbol}>
-              <PickCard stock={stock} place={index + 1} horizon={key} owned={owned.has(stock.symbol)} portfolioValue={desk.plan.capital} />
+              <PickCard stock={stock} place={index + 1} horizon={key} held={holdings.reduce((sum, h) => sum + (h.symbol === stock.symbol ? h.qty : 0), 0)} portfolioValue={desk.plan.capital} />
             </Grid>
           ))}
         </Grid>
@@ -1135,23 +1478,25 @@ function RadarTab({ feeds, holdings }) {
 
 /* ---------- IPOs ---------- */
 
-function IpoCard({ ipo, portfolioValue, find }) {
-  // Prefilled from the headlines; every number can be corrected and the call below follows.
-  const [form, setForm] = useState(() => ({
-    price: ipo.high,
-    lot: ipo.lot ?? estimateLot(ipo.high, ipo.sme) ?? "",
-    gmp: ipo.gmp == null ? "" : Number(ipo.gmp.toFixed(1)),
-    subscription: ipo.subscription ?? "",
-  }));
-  const read = (key) => (form[key] === "" || form[key] == null || Number.isNaN(Number(form[key])) ? null : Number(form[key]));
-  const inputs = { price: read("price"), lot: read("lot"), gmp: read("gmp"), subscription: read("subscription"), sme: Boolean(ipo.sme) };
-  const plan = ipoPlan(inputs, portfolioValue);
-  const listed = ipo.status.label === "Listed";
+function IpoCard({ ipo }) {
+  // The table's facts stand. Those read out of headlines can be wrong or missing, so they can be corrected here.
+  const [form, setForm] = useState(() => ({ high: ipo.high, lot: ipo.lot ?? estimateLot(ipo.high, ipo.sme) ?? "", subscription: ipo.subscription ?? "" }));
+  const facts = ipo.official ? ipo : { ...ipo, ...Object.fromEntries(Object.entries(form).map(([key, value]) => [key, value === "" ? undefined : Number(value)])) };
+  const plan = ipo.official ? ipo.plan : ipoPlan(facts);
   const statusColor = TONE_COLOR[ipo.status.tone];
   const doc = safeUrl(ipo.doc?.link);
   const field = (key, label) => (
-    <TextField size="small" type="number" label={label} value={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} inputProps={{ step: "any" }} />
+    <TextField size="small" type="number" label={label} value={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} inputProps={{ step: "any", min: 0 }} />
   );
+  const chips = [
+    ipo.low && ipo.low !== ipo.high ? `₹${ipo.low}–${ipo.high}` : `₹${ipo.high}`,
+    ipo.sizeCr && `₹${ipo.sizeCr.toLocaleString("en-IN")} Cr issue`,
+    ipo.close && `Closes ${istDay(ipo.close)}`,
+    ipo.allotment && `Allotment ${istDay(ipo.allotment)}`,
+    ipo.listing && `Lists ${istDay(ipo.listing)}`,
+    ipo.sme && "SME",
+  ].filter(Boolean);
+  const demand = [ipo.retail != null && `retail ${timesOver(ipo.retail)}`, ipo.qib != null && `institutions ${timesOver(ipo.qib)}`].filter(Boolean).join(", ");
 
   return (
     <Paper variant="glass" sx={{ p: 2.25, height: "100%", display: "flex", flexDirection: "column", gap: 1.5 }}>
@@ -1163,11 +1508,9 @@ function IpoCard({ ipo, portfolioValue, find }) {
           <Chip size="small" label={ipo.status.label} sx={{ flexShrink: 0, fontWeight: 800, color: statusColor, bgcolor: alpha(statusColor, 0.13), border: `1px solid ${alpha(statusColor, 0.3)}` }} />
         </Box>
         <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", mt: 0.75 }}>
-          <Chip size="small" variant="outlined" label={ipo.low && ipo.low !== ipo.high ? `₹${ipo.low}–${ipo.high}` : `₹${ipo.high}`} sx={{ height: 22, fontSize: 11.5 }} />
-          {ipo.sizeCr && <Chip size="small" variant="outlined" label={`₹${ipo.sizeCr.toLocaleString("en-IN")} Cr issue`} sx={{ height: 22, fontSize: 11.5 }} />}
-          {ipo.close && !listed && <Chip size="small" variant="outlined" label={`Closes ${istDay(ipo.close)}`} sx={{ height: 22, fontSize: 11.5 }} />}
-          {ipo.listing && !listed && <Chip size="small" variant="outlined" label={`Lists ${istDay(ipo.listing)}`} sx={{ height: 22, fontSize: 11.5 }} />}
-          {ipo.sme && <Chip size="small" variant="outlined" label="SME" sx={{ height: 22, fontSize: 11.5 }} />}
+          {chips.map((label) => (
+            <Chip key={label} size="small" variant="outlined" label={label} sx={{ height: 22, fontSize: 11.5 }} />
+          ))}
           {ipo.ofs && (
             <Tooltip title="Every rupee raised goes to the selling shareholders. The company itself receives nothing from this issue.">
               <Chip size="small" label="100% offer for sale" sx={{ height: 22, fontSize: 11.5, color: tokens.orange, bgcolor: alpha(tokens.orange, 0.12) }} />
@@ -1176,68 +1519,47 @@ function IpoCard({ ipo, portfolioValue, find }) {
         </Box>
       </Box>
 
-      {listed ? (
-        <Box sx={{ p: 1.5, borderRadius: "12px", bgcolor: "rgba(148,163,184,0.06)" }}>
-          <Typography fontWeight={800} sx={{ color: signed(ipo.listingGain) }}>
-            Listed {ipo.listingGain >= 0 ? `about ${ipo.listingGain}% above` : `${-ipo.listingGain}% below`} its ₹{ipo.high} issue price
-          </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, lineHeight: 1.5 }}>
-            Holding shares from the allotment? Two lines matter now: the issue price and the listing-day low. A close under the listing-day low puts debut
-            buyers under water, and selling usually follows.
-          </Typography>
-          <Button size="small" onClick={() => find(ipo.name)} sx={{ mt: 1, px: 1.25 }}>
-            Find the stock
-          </Button>
+      {!ipo.official && (
+        <Box sx={{ display: "grid", gap: 1.25, gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+          {field("high", "Issue price ₹")}
+          {field("lot", "Lot size")}
+          {field("subscription", "Subscribed ×")}
         </Box>
-      ) : (
+      )}
+      {plan ? (
         <>
-          <Box sx={{ display: "grid", gap: 1.25, gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(4, 1fr)" } }}>
-            {field("price", "Issue price ₹")}
-            {field("lot", "Lot size")}
-            {field("gmp", "Grey market %")}
-            {field("subscription", "Subscribed ×")}
+          <Box>
+            <VerdictChip verdict={plan.verdict} />
+            <Typography variant="body2" sx={{ mt: 0.75, lineHeight: 1.5 }}>
+              {plan.verdict.reason}
+            </Typography>
           </Box>
-          {plan ? (
-            <>
-              <Box>
-                <VerdictChip verdict={plan.verdict} />
-                <Typography variant="body2" sx={{ mt: 0.75, lineHeight: 1.5 }}>
-                  {plan.verdict.reason}
-                </Typography>
-              </Box>
-              <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: "repeat(3, 1fr)" }}>
-                <Level
-                  label="Sell near"
-                  value={plan.expected ? rupees(plan.expected) : "—"}
-                  hint={inputs.gmp == null ? "no premium yet" : `listing ${inputs.gmp >= 0 ? "+" : ""}${inputs.gmp}%`}
-                  color={tokens.up}
-                />
-                <Level label="Exit below" value={rupees(plan.stop)} hint="issue −7%" color={tokens.down} />
-                <Level label="Apply for" value={`${plan.lots} lot${plan.lots === 1 ? "" : "s"}`} hint={plan.amount ? formatInr(plan.amount) : "set lot size"} />
-              </Box>
-              <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>
-                {plan.sizing}
-              </Typography>
-              <Box component="ul" sx={{ m: 0, pl: 2.25, display: "grid", gap: 0.4 }}>
-                {plan.exits.map((line) => (
-                  <Typography key={line} component="li" variant="body2" sx={{ lineHeight: 1.45 }}>
-                    {line}
-                  </Typography>
-                ))}
-              </Box>
-            </>
-          ) : (
-            <Typography variant="body2" color="text.secondary">
-              Enter the issue price to see the call.
+          <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+            <Level label="Subscribed" value={facts.subscription == null ? "—" : timesOver(facts.subscription)} hint={ipo.table != null ? `by the headlines, ${timesOver(ipo.table)} in the table` : demand || (facts.subscription == null ? "no bids counted yet" : "")} />
+            <Level label="Typical open" value={plan.opening ? rupees(plan.opening.typical) : "—"} hint={plan.opening ? `half open at ${rupees(plan.opening.low)} to ${rupees(plan.opening.high)}` : "once the bids are in"} />
+            <Level label="One application" value={plural(plan.lots, "lot")} hint={plan.amount ? formatInr(plan.amount) : "lot size not out"} />
+          </Box>
+          {plan.gain > 0 && (
+            <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>
+              {plan.odds ? `About 1 in ${plan.odds} small applications gets an allotment. ` : ""}At the typical open an allotment makes about {formatInr(plan.gain)} before tax.
             </Typography>
           )}
         </>
+      ) : (
+        <Typography variant="body2" color="text.secondary">
+          Enter the issue price to see the call.
+        </Typography>
+      )}
+      {ipo.gmp != null && (
+        <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>
+          Headlines put the grey-market premium at {Number(ipo.gmp.toFixed(1))}%. That is an unofficial quote with no record to test, so the call ignores it.
+        </Typography>
       )}
 
       <Catalysts items={ipo.items} limit={2} />
 
       <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mt: "auto", pt: 0.5 }}>
-        {plan && !listed && <CopyButton text={() => ipoPrompt({ ipo, inputs, plan })}>Copy AI prompt</CopyButton>}
+        {plan && <CopyButton text={() => ipoPrompt({ ipo: facts, plan })}>Copy AI prompt</CopyButton>}
         {doc && (
           <Button size="small" component="a" href={doc.href} target="_blank" rel="noopener noreferrer" sx={{ px: 1.25 }}>
             {ipo.doc.kind}
@@ -1248,20 +1570,147 @@ function IpoCard({ ipo, portfolioValue, find }) {
   );
 }
 
-function IpoTab({ feeds, portfolioValue }) {
+// Issues past their bidding, one to a row: the facts they share, then the columns the caller adds.
+function IssueTable({ issues, day, find, columns }) {
+  return (
+    <Box sx={{ overflowX: "auto", mx: -1 }}>
+      <Table size="small" sx={tableSx}>
+        <TableHead>
+          <TableRow>
+            <TableCell>Company</TableCell>
+            <TableCell>{day}</TableCell>
+            <TableCell align="right">Subscribed</TableCell>
+            <TableCell align="right">Issue price</TableCell>
+            {columns.map(([head]) => (
+              <TableCell key={head} align="right">
+                {head}
+              </TableCell>
+            ))}
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {issues.map((ipo) => (
+            <TableRow key={ipo.key}>
+              <TableCell>
+                {find && !ipo.sme ? (
+                  <Button size="small" onClick={() => find(ipo.name)} sx={{ p: 0, minWidth: 0, textAlign: "left", fontWeight: 700 }}>
+                    {ipo.name}
+                  </Button>
+                ) : (
+                  <b>{ipo.name}</b>
+                )}
+                {ipo.sme && (
+                  <Typography component="span" variant="caption" color="text.secondary">
+                    {" "}
+                    SME
+                  </Typography>
+                )}
+              </TableCell>
+              <TableCell>{ipo.listing ? istDay(ipo.listing) : "—"}</TableCell>
+              <TableCell align="right">{ipo.subscription == null ? "—" : timesOver(ipo.subscription)}</TableCell>
+              <TableCell align="right">{rupees(ipo.high)}</TableCell>
+              {columns.map(([head, value, color]) => (
+                <TableCell key={head} align="right" sx={color && { color: signed(color(ipo)) }}>
+                  {value(ipo) || "—"}
+                </TableCell>
+              ))}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Box>
+  );
+}
+const sinceIssue = (ipo) => (ipo.last ? (ipo.last / ipo.high - 1) * 100 : null);
+const statusLink = (ipo) => {
+  const url = safeUrl(ipo.allotted);
+  return (
+    url && (
+      <Button size="small" component="a" href={url.href} target="_blank" rel="noopener noreferrer" sx={{ p: 0, minWidth: 0 }} aria-label={`Check the ${ipo.name} allotment`}>
+        Check
+      </Button>
+    )
+  );
+};
+
+// Where the calls come from: how two years of issues opened, by how many times over they were subscribed.
+function IpoRecord() {
+  const percent = (value) => `${value > 0 ? "+" : ""}${value}%`;
+  return (
+    <Paper variant="glass" sx={{ p: 2.5, mt: 2.5 }}>
+      <CardTitle icon={<FactCheckIcon />} color={tokens.cyan} title="How new shares opened, by demand" />
+      <Box sx={{ overflowX: "auto", mx: -1 }}>
+        <Table size="small" sx={tableSx}>
+          <TableHead>
+            <TableRow>
+              <TableCell>Subscribed</TableCell>
+              <TableCell align="right">Opened higher</TableCell>
+              <TableCell align="right">Typical open</TableCell>
+              <TableCell align="right">Middle half</TableCell>
+              <TableCell align="right">Issues</TableCell>
+              <TableCell>Call</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {[
+              ["Mainboard", IPO_TESTED.main],
+              ["SME", IPO_TESTED.sme],
+            ].map(([market, rows]) =>
+              rows.map((row, index) => (
+                <TableRow key={`${market}-${row.times}`}>
+                  <TableCell>
+                    {market},{" "}
+                    <Box component="span" sx={{ display: { xs: "block", sm: "inline" } }}>
+                      {bracket(rows, index)}
+                    </Box>
+                  </TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 800 }}>
+                    {row.above}%
+                  </TableCell>
+                  <TableCell align="right" sx={{ color: signed(row.typical) }}>
+                    {percent(row.typical)}
+                  </TableCell>
+                  <TableCell align="right">
+                    {percent(row.low)} to {percent(row.high)}
+                  </TableCell>
+                  <TableCell align="right">{row.n}</TableCell>
+                  <TableCell>
+                    <VerdictChip verdict={ipoCall(row)} />
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </Box>
+      <Box component="ul" sx={{ m: 0, mt: 1.5, pl: 2.5, display: "grid", gap: 0.5 }}>
+        {[
+          `Every issue that listed from ${IPO_TESTED.from} to ${IPO_TESTED.to} and has an opening price in Moneycontrol's record. About half of the SME ones have none, so trust those rows less.`,
+          "The more an issue is wanted, the better it opens and the harder it is to get. Easy allotments are mostly the ones that open flat.",
+          `The gain is in the opening. From their first close, ${IPO_TESTED.after.month}% of new mainboard shares beat the Nifty over the next month, and only ${IPO_TESTED.after.hot}% of those that had opened 30% up or more did over three months. Chasing a debut has not paid.`,
+          "The bid counts here can run behind on the last day. Check your broker's before you apply.",
+        ].map((text) => (
+          <Typography key={text} component="li" variant="body2" color="text.secondary" sx={{ lineHeight: 1.55 }}>
+            {text}
+          </Typography>
+        ))}
+      </Box>
+    </Paper>
+  );
+}
+
+function IpoTab({ feeds }) {
   const [find, toast] = useFindStock();
-  const { live, pipeline } = feeds.ipos;
+  const { live, closed, listed, pipeline, official } = feeds.ipos;
 
   return (
     <Box>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5, maxWidth: 800 }}>
-        Issues that are open, about to open or just listed, with a rule-based call on each: whether to apply, how many lots, where to sell on listing and where
-        to get out. No official IPO feed is open to this page, so the price band, dates, grey-market premium and subscription are read out of news headlines and
-        can be missing or a day old. Correct any number and the call updates. The grey-market premium is an unofficial, unregulated quote.
+        Issues that are open or coming, each with a call. It rests on the one number that has told good openings from flat ones: how many times over an issue is subscribed when bidding ends. The record is below.
       </Typography>
-      {feeds.missing.includes("ipo") && (
+      {!feeds.loading && !official && (
         <Alert severity="warning" sx={{ mb: 2.5 }}>
-          The IPO news feed didn't load, so this list may be empty or stale.
+          Moneycontrol's table of issues didn't load, so these facts are read out of news headlines and can be missing or a day old. Correct any number and the call follows.
         </Alert>
       )}
 
@@ -1269,13 +1718,52 @@ function IpoTab({ feeds, portfolioValue }) {
         <Grid container spacing={2.5}>
           {live.map((ipo) => (
             <Grid item xs={12} md={6} key={ipo.key}>
-              <IpoCard ipo={ipo} portfolioValue={portfolioValue} find={find} />
+              <IpoCard ipo={ipo} />
             </Grid>
           ))}
         </Grid>
       ) : (
-        <Alert severity="info">{feeds.loading ? "Loading IPO news…" : "No issue with a price band is in the news right now. The queue below shows what is coming."}</Alert>
+        <Alert severity="info">{feeds.loading ? "Loading the current issues…" : "No issue is open or has a price band right now. The queue below shows who has filed."}</Alert>
       )}
+
+      {closed.length > 0 && (
+        <Paper variant="glass" sx={{ p: 2.5, mt: 2.5 }}>
+          <CardTitle icon={<EventIcon />} title="Waiting to list" />
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5, maxWidth: 780, lineHeight: 1.55 }}>
+            Were you allotted shares? <b style={{ color: tokens.text }}>Sell them at the open on listing day.</b> Enter a limit order between 9:00 and 9:35 am, priced well under where it should open: everyone matched gets the one opening price. The
+            typical open is what issues with as much demand did over the last two years.
+          </Typography>
+          <IssueTable
+            issues={closed}
+            day="Lists"
+            columns={[
+              ["Typical open", ({ plan }) => plan.opening && rupees(plan.opening.typical), ({ plan }) => plan.gain],
+              ["Gain on an allotment", ({ plan }) => plan.gain != null && formatInr(plan.gain)],
+              ["Allotment", statusLink],
+            ]}
+          />
+        </Paper>
+      )}
+
+      {listed.length > 0 && (
+        <Paper variant="glass" sx={{ p: 2.5, mt: 2.5 }}>
+          <CardTitle icon={<ShowChartIcon />} color={tokens.up} title="Just listed" />
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5, maxWidth: 780, lineHeight: 1.55 }}>
+            Still holding an allotment from one of these? The rule was to sell at the open, and nothing in the record says that waiting pays. The desk can score a share once it has a year of prices.
+          </Typography>
+          <IssueTable
+            issues={listed}
+            day="Listed"
+            find={find}
+            columns={[
+              ["Opened", (ipo) => ipo.listingGain != null && formatPercent(ipo.listingGain), (ipo) => ipo.listingGain],
+              ["Now", (ipo) => ipo.last && `${rupees(ipo.last)} (${formatPercent(sinceIssue(ipo))})`, sinceIssue],
+            ]}
+          />
+        </Paper>
+      )}
+
+      <IpoRecord />
 
       <Paper variant="glass" sx={{ p: 2.5, mt: 2.5 }}>
         <CardTitle
@@ -1350,7 +1838,7 @@ function PromptCard({ title, blurb, build, ready, wait }) {
   );
 }
 
-function PromptsTab({ desk, feeds }) {
+function PromptsTab({ desk, feeds, market, quotes }) {
   const held = desk.lines.filter((line) => line.verdict);
   const picks = Object.fromEntries(HORIZONS.map(({ key }) => [key, topPicks(desk.stocks, key, 5)]));
   const anyPick = HORIZONS.some(({ key }) => picks[key].length);
@@ -1364,10 +1852,22 @@ function PromptsTab({ desk, feeds }) {
       </Typography>
       <PromptCard
         title="Review my portfolio"
-        blurb="Asks for a thesis check on every holding, red flags, valuation against peers, concentration risk, a check of the money plan and a Hold / Add / Trim / Exit table. Your holdings go in as weights and returns only, and your cash as a share of the portfolio: no rupee amounts, no share counts."
+        blurb="Asks for a thesis check on every holding, red flags, valuation against peers, the risk figures from the deep analysis, a check of the money plan and a Hold / Add / Trim / Exit table. Your holdings go in as weights and returns only, and your cash as a share of the portfolio: no rupee amounts, no share counts."
         wait="Add holdings and wait for their prices to load to build this prompt."
         ready={held.length > 0}
-        build={() => portfolioPrompt({ lines: desk.lines, summary: desk.summary, mood: desk.mood.text, catalysts: feeds.catalysts, style: desk.style, plan: desk.plan, budget: desk.budget })}
+        build={() =>
+          portfolioPrompt({
+            lines: desk.lines,
+            summary: desk.summary,
+            mood: desk.mood.text,
+            catalysts: feeds.catalysts,
+            style: desk.style,
+            plan: desk.plan,
+            budget: desk.budget,
+            events: feeds.events,
+            risk: analysePortfolio({ lines: desk.lines, history: market.history, nifty: market.nifty || [], quotes }),
+          })
+        }
       />
       <PromptCard
         title="Stress-test today's picks"
@@ -1397,32 +1897,62 @@ function StocksDesk() {
   const [holdings, saveHoldings] = usePortfolio();
   const [style, saveStyle] = useHoldingStyle();
   const [budget, saveBudget] = useBudget();
-  const symbols = useMemo(() => holdings.map((h) => h.symbol), [holdings]);
+  const [trades, saveTrades] = useTrades();
+  const [tax, saveTax] = useTaxYear();
+  const [undo, setUndo] = useState(null);
+  const symbols = useMemo(() => [...new Set(holdings.map((h) => h.symbol))], [holdings]);
   const market = useMarket(symbols, { scan: true });
-  const feeds = useStockFeeds(holdings);
-  const quotes = useQuotes(symbols);
+  const answers = useQuotes(symbols);
+  const quotes = useMemo(() => answers && Object.fromEntries(Object.entries(answers).map(([symbol, quote]) => [symbol, fairQuote(quote, market.rows[symbol])])), [answers, market.rows]);
+  // The Nifty 500 list names its own stocks; the quote feed names the rest, which also links their filings.
+  const outside = useMemo(() => Object.fromEntries(Object.entries(quotes || {}).filter(([symbol, quote]) => !stockInfo(symbol).cap && quote.name)), [quotes]);
+  const names = useMemo(() => Object.fromEntries(Object.entries(outside).map(([symbol, quote]) => [symbol, quote.name])), [outside]);
+  const news = useStockFeeds(holdings, names);
+
+  // Everything the user owns on this page, changed through one door so that any change can be undone.
+  const book = { holdings, trades, budget, tax };
+  const apply = (next) => {
+    if (next.holdings) saveHoldings(next.holdings);
+    if (next.trades) saveTrades(next.trades);
+    if (next.budget) saveBudget(next.budget);
+    if (next.tax) saveTax(next.tax);
+  };
+  const change = (next, text) => {
+    if (text) setUndo({ book, text });
+    apply(next);
+  };
+  const fill = (order) => {
+    if (order.side === "sell" && order.qty > lotsOf(holdings, order.symbol).reduce((sum, lot) => sum + lot.qty, 0) + 1e-6) return;
+    const { cash, ...next } = fillOrder({ holdings, trades, cash: budget.cash }, order);
+    change({ ...next, budget: { ...budget, cash: Math.round(cash) } }, `Recorded: ${order.side === "buy" ? "bought" : "sold"} ${order.qty.toLocaleString("en-IN")} ${order.symbol} at ${rupees(order.price)}`);
+  };
 
   const desk = useMemo(() => {
     const now = Date.now();
     const rank = ranker(UNIVERSE.map((stock) => market.rows[stock.symbol]).filter(Boolean));
+    const info = (symbol) => ({ ...stockInfo(symbol), ...(outside[symbol] && { name: outside[symbol].name, sector: outside[symbol].sector || "Other" }) });
     const scored = (symbol) => {
       const m = market.rows[symbol];
       if (!m) return null;
-      const catalysts = feeds.catalysts.get(symbol) || [];
-      return { ...stockInfo(symbol), m, catalysts, scores: horizonScores(m, { rank, catalysts, now }) };
+      const catalysts = news.catalysts.get(symbol) || [];
+      return { ...info(symbol), m, catalysts, scores: horizonScores(m, { rank, catalysts, now }) };
     };
-    const stocks = UNIVERSE.map((stock) => scored(stock.symbol)).filter(Boolean);
-    const summary = portfolioSummary(holdings, market.rows);
+    const stocks = UNIVERSE.map((stock) => scored(stock.symbol)).filter((stock) => stock && !stock.m.young);
+    const summary = portfolioSummary(holdings, market.rows, info);
     const lines = summary.lines.map((line) => {
       const stock = scored(line.symbol);
       return stock ? { ...line, ...stock, verdict: holdingVerdict(stock.m, stock.scores, stock.catalysts, now, style) } : line;
     });
     const mood = marketMood(stocks, market.nifty || [], now);
-    // Buys come from the picks for the holding style's horizon: near term for a trader, mid term otherwise.
-    const horizon = style === "short" ? "near" : "mid";
-    const plan = moneyPlan({ lines, picks: topPicks(stocks, horizon, 12), horizon, cash: budget.cash, need: budget.need, deploy: deployShare(mood.above200), now });
-    return { stocks, summary, lines, style, mood, horizon, plan, budget };
-  }, [market.rows, market.nifty, feeds.catalysts, holdings, style, budget]);
+    // Both styles buy from the mid-term list: it is the score the plan was tested on.
+    const plan = moneyPlan({ lines, picks: topPicks(stocks, "mid", 25, now), cash: budget.cash, need: budget.need, deploy: deployShare(mood.above200), style, trades, elsewhere: tax, now });
+    return { stocks, summary, lines, style, mood, plan, budget, year: yearGains(trades, now, tax) };
+  }, [market.rows, market.nifty, news.catalysts, holdings, outside, style, budget, trades, tax]);
+
+  const busy = market.status === "loading" || market.status === "scanning";
+  // Corporate records of the holdings and, once the scan has settled, of what the plan buys.
+  const records = useRecords([...symbols, ...(busy ? [] : desk.plan.buys.map((buy) => buy.stock.symbol))]);
+  const feeds = useMemo(() => ({ ...news, events: mergeEvents(news.events, records) }), [news, records]);
 
   useEffect(() => {
     const previous = document.title;
@@ -1433,7 +1963,6 @@ function StocksDesk() {
   }, []);
 
   const { mood } = desk;
-  const busy = market.status === "loading" || market.status === "scanning";
   const pickTab = (next) => {
     setTab(next);
     writeStored(TAB_KEY, next);
@@ -1444,7 +1973,7 @@ function StocksDesk() {
       <SectionTitle
         eyebrow="Private desk · stored on this device only"
         title="MoneyXplorers"
-        subtitle="Your Indian-stock portfolio with a money plan for what to sell, hold and buy given the cash you have and the cash you need, a rule-based scan of the Nifty 500 for the near, mid and far term, current and upcoming IPOs, and the exchange filings and big deals that rarely make the headlines."
+        subtitle="Your Indian-stock portfolio with a money plan for what to sell, hold and buy given the cash you have and the cash you need, a deep look at where its risk sits, a tested scan of the Nifty 500, current and upcoming IPOs, and the exchange filings and big deals that rarely make the headlines."
         action={
           <Button variant="outlined" size="small" startIcon={<RefreshIcon />} onClick={market.rescan} disabled={busy}>
             Rescan market
@@ -1477,15 +2006,14 @@ function StocksDesk() {
           label="Nifty 50"
           value={mood.nifty ? Math.round(mood.nifty).toLocaleString("en-IN") : "—"}
           hint={
-            <>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
               <ChangePill value={mood.niftyChange} soft={false} />
               {mood.rating && (
                 <Box component="span" sx={{ color: RATING_COLORS[mood.rating], fontWeight: 700 }}>
-                  {" "}
                   · {mood.rating}
                 </Box>
               )}
-            </>
+            </Box>
           }
           info="The index level, its change in the latest session and its technical rating from the same moving-average and oscillator vote used across this site."
         />
@@ -1495,7 +2023,7 @@ function StocksDesk() {
           label="Above 200-day average"
           value={mood.above200 == null ? "—" : `${mood.above200}%`}
           hint={mood.breadth}
-          info="Share of scanned Nifty 500 stocks trading above their 200-day average. Above 60% is a broad uptrend. Under 40%, most stocks are falling and buy lists shrink."
+          info="Share of scanned Nifty 500 stocks trading above their 200-day average. Above 60% is a broad uptrend. Under 40%, most stocks are falling, and the money plan puts in only half of the spare cash."
         />
         <Tile icon={<TrendingUpIcon />} color={tokens.up} label="Advancing" value={mood.advancing == null ? "—" : `${mood.advancing}%`} hint="rose in the latest session" />
         <Tile
@@ -1515,18 +2043,37 @@ function StocksDesk() {
       </Tabs>
 
       {tab === "portfolio" && (
-        <PortfolioTab desk={desk} holdings={holdings} save={saveHoldings} feeds={feeds} quotes={quotes} busy={busy} budget={budget} saveBudget={saveBudget} setStyle={saveStyle} />
+        <PortfolioTab desk={desk} book={book} change={change} fill={fill} saveBudget={saveBudget} saveTax={saveTax} market={market} feeds={feeds} quotes={quotes} records={records} busy={busy} setStyle={saveStyle} openTab={pickTab} />
       )}
+      {tab === "analysis" && <PortfolioAnalysis desk={desk} market={market} quotes={quotes} records={records} orderOf={orderOf} busy={busy} />}
       {tab === "picks" && <PicksTab desk={desk} holdings={holdings} market={market} />}
-      {tab === "ipos" && <IpoTab feeds={feeds} portfolioValue={desk.plan.capital} />}
+      {tab === "ipos" && <IpoTab feeds={feeds} />}
       {tab === "radar" && <RadarTab feeds={feeds} holdings={holdings} />}
-      {tab === "prompts" && <PromptsTab desk={desk} feeds={feeds} />}
+      {tab === "prompts" && <PromptsTab desk={desk} feeds={feeds} market={market} quotes={quotes} />}
 
       <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 4, maxWidth: 820, fontStyle: "italic" }}>
         Scores, verdicts and price levels are rule-based readings of price, volume, public filings and headlines. They describe what the data shows today, not what
-        will happen, and they leave out fundamentals: the valuation figures beside them are Moneycontrol's. Tax figures are estimates at current Indian rates,
-        before surcharge and charges. Not investment advice: verify before you trade. Prices and valuations from Moneycontrol, filings and deals from NSE.
+        will happen, and they leave out fundamentals: the valuation figures, ratings and company notes beside them are Moneycontrol's. Tax and charges are estimates
+        at current Indian rates, before surcharge. Not investment advice: verify before you trade. Prices and valuations from Moneycontrol, filings and deals from NSE.
       </Typography>
+      <Snackbar
+        open={Boolean(undo)}
+        autoHideDuration={10000}
+        onClose={(_, reason) => reason !== "clickaway" && setUndo(null)}
+        message={undo?.text}
+        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+        action={
+          <Button
+            size="small"
+            onClick={() => {
+              apply(undo.book);
+              setUndo(null);
+            }}
+          >
+            Undo
+          </Button>
+        }
+      />
     </Container>
   );
 }

@@ -1,14 +1,17 @@
 import React, { memo } from "react";
 import { Box, Typography } from "@mui/material";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { CryptoState } from "../CryptoContext";
+import { onMoneySite } from "../config/data";
 import { formatPrice } from "../utils/formatters";
 import CoinImage from "./CoinImage";
 import { ChangePill } from "./ui";
 
 function TickerTape() {
   const { coins, symbol } = CryptoState();
+  const { pathname } = useLocation();
   const top = coins.slice(0, 24);
+  if (onMoneySite(pathname)) return null; // coin prices have no place on the stocks desk
   if (!top.length) return <Box sx={{ height: 40, borderBottom: "1px solid", borderColor: "divider" }} />;
 
   // The list is rendered twice so translateX(-50%) loops seamlessly.
