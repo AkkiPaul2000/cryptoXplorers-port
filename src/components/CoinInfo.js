@@ -37,7 +37,7 @@ ChartJS.register(
 );
 
 // Dashed vertical guide that follows the hovered candle.
-const crosshair = {
+export const crosshair = {
   id: "crosshair",
   afterDatasetsDraw(chart) {
     const active = chart.tooltip?.getActiveElements?.();
@@ -62,7 +62,7 @@ function axisLabel(time, days) {
   return date.toLocaleDateString([], { month: "short", year: "2-digit" });
 }
 
-function RangeStat({ label, value, color }) {
+export function RangeStat({ label, value, color }) {
   return (
     <Box sx={{ px: 1.5, py: 1, borderRadius: "12px", bgcolor: "rgba(148,163,184,0.06)", minWidth: 0 }}>
       <Typography variant="caption" color="text.secondary" display="block" noWrap>

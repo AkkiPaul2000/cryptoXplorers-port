@@ -187,3 +187,22 @@ WHAT I NEED
 5. The risks in the RHP that actually matter, and anything unusual in related-party dealings, litigation or auditor notes.
 6. Verdict: apply and sell on listing day, apply to hold, or skip. Say where you disagree with my rule and why. If you would hold, give the price below which you would get out.`;
 }
+
+// Turns a broker's screenshot, PDF or statement into lines parseHoldings() takes. The file goes to the user's own
+// assistant along with this text, which holds nothing about them.
+export const importPrompt = () => `Read the attached screenshot, PDF or statement from my Indian stock broker and turn my share holdings into a list I can import into another app.
+
+Answer with one code block that starts with this line:
+SYMBOL,QUANTITY,AVERAGE PRICE,BOUGHT ON
+Below it, one line for each holding in the same order of columns. If the statement lists buys separately, one line for each buy.
+
+RULES
+- SYMBOL: the NSE trading symbol (for example the one for Reliance Industries is RELIANCE). If only the company's name is shown and you are not sure of its symbol, write the ISIN if there is one, otherwise the name as printed, without commas.
+- QUANTITY: the number of shares I hold now.
+- AVERAGE PRICE: what I paid per share in rupees. Not the current price, the invested amount or the current value. If only the invested amount is shown, divide it by the quantity.
+- BOUGHT ON: the buy date as YYYY-MM-DD. Leave it empty if it isn't shown.
+- Plain numbers only: no ₹ sign and no commas inside a number.
+- Copy, never guess. If any figure of a holding is cut off or can't be read, leave that holding out of the code block and name it below the block with what you couldn't read.
+- Leave out mutual funds, bonds, futures, options, cash and totals. If several pictures overlap, list each holding once.
+
+Below the code block, say how many lines it has, so that I can check it against my app.`;

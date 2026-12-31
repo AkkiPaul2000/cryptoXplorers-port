@@ -6,7 +6,9 @@ import { analysePortfolio } from "./portfolioRisk";
 import { moveStored } from "./storage";
 import {
   ALIASES,
+  TERMS,
   UNIVERSE,
+  buyChecks,
   charges,
   cleanHoldings,
   cleanTrades,
@@ -28,6 +30,7 @@ import {
   mentions,
   mergeImport,
   moneyPlan,
+  oddsFor,
   planRisk,
   nameIndex,
   onOneBasis,
@@ -39,6 +42,7 @@ import {
   ranker,
   saleTax,
   sessions,
+  stockCall,
   stockMetrics,
   taxMoves,
   taxNote,
@@ -177,30 +181,66 @@ test("sessions, metrics, scores, picks and plans", () => {
   // Verdicts: the stop, then strength against the market. `long` sits through what `short` leaves.
   const call = (strength, style, changes = {}, news = []) => holdingVerdict({ ...up, r21: 5, ...changes }, { mid: strength == null ? null : { score: strength } }, news, LATER, style);
   const action = (...args) => call(...args).action;
-  expect([20, 40, 60, 80].map((x) => action(x, "short"))).toEqual(["Exit", "Switch", "Hold", "Ride the trend"]);
-  expect([20, 40, 60, 80].map((x) => action(x, "long"))).toEqual(["Exit", "Weakening", "Hold", "Ride the trend"]);
-  expect(action(80, "short", { r21: 35 })).toBe("Book partial");
+  expect([20, 40, 60, 80].map((x) => action(x, "short"))).toEqual(["Get out", "Switch", "Hold", "Let it run"]);
+  expect([20, 40, 60, 80].map((x) => action(x, "long"))).toEqual(["Get out", "Watch closely", "Hold", "Let it run"]);
+  expect(action(80, "short", { r21: 35 })).toBe("Book some profit");
   expect(trailingStop(up)).toBe(plan.stop);
   expect(trailingStop(up, "long")).toBeCloseTo(Math.floor((Math.max(up.high20, up.price) - 8 * up.atr) * 10) / 10); // now under ₹250
   expect(call(80, "short")).toMatchObject({ levelLabel: "Trailing stop", level: trailingStop(up) });
   expect(call(80, "short").target).toBeGreaterThan(up.price);
   const dipped = { price: up.high20 - 6 * up.atr }; // six ranges off the high: past the short stop, inside the long one
-  expect([action(80, "short", dipped), action(80, "long", dipped)]).toEqual(["Exit", "Ride the trend"]);
+  expect([action(80, "short", dipped), action(80, "long", dipped)]).toEqual(["Get out", "Let it run"]);
   expect(call(80, "short", dipped)).not.toHaveProperty("target"); // nothing to aim for on the way out
-  expect([action(null, "short"), action(null, "short", { sma50: up.price * 1.01 })]).toEqual(["Hold", "Exit"]); // too new to rank
+  expect([action(null, "short"), action(null, "short", { sma50: up.price * 1.01 })]).toEqual(["Hold", "Get out"]); // too new to rank
 
   // A grave filing or two grave headlines call for a review, and so does a fall far outside the usual daily
   // swing. Either way a strong stock is read first and a weak one is sold. Everyday bad headlines are noise.
   const headline = { type: "news", tone: "bearish", weight: 1, date: LATER, kind: "Mint", title: "Shares crash after weak Q2" };
   const grave = { ...headline, weight: 2, title: "ED raids the promoter" };
-  expect(call(80, "short", {}, probe)).toMatchObject({ action: "Review now", sell: false });
-  expect(call(40, "short", {}, probe)).toMatchObject({ action: "Review now", sell: true });
-  expect(call(40, "long", {}, probe)).toMatchObject({ action: "Review now", sell: false }); // long-term style only marks it weakening
-  expect([action(80, "short", {}, [headline, headline, headline]), action(80, "short", {}, [grave, headline]), action(80, "short", {}, [grave, { ...grave, type: "deal" }])]).toEqual(Array(3).fill("Ride the trend"));
+  expect(call(80, "short", {}, probe)).toMatchObject({ action: "Read the news", sell: false });
+  expect(call(40, "short", {}, probe)).toMatchObject({ action: "Read the news", sell: true });
+  expect(call(40, "long", {}, probe)).toMatchObject({ action: "Read the news", sell: false }); // long-term style only marks it weakening
+  expect([action(80, "short", {}, [headline, headline, headline]), action(80, "short", {}, [grave, headline]), action(80, "short", {}, [grave, { ...grave, type: "deal" }])]).toEqual(Array(3).fill("Let it run"));
   expect(call(80, "short", {}, [grave, grave]).reason).toContain("Mint: ED raids the promoter.");
-  expect(action(80, "short", {}, [grave, { ...grave, date: LATER - 6 * DAY }])).toBe("Ride the trend"); // old news
+  expect(action(80, "short", {}, [grave, { ...grave, date: LATER - 6 * DAY }])).toBe("Let it run"); // old news
   expect(call(80, "short", { dayChange: -12.35 }).reason).toContain("Down 12.3% in the latest session, well outside its usual daily swing.");
-  expect(action(80, "short", { dayChange: -3 })).toBe("Ride the trend");
+  expect(action(80, "short", { dayChange: -3 })).toBe("Let it run");
+});
+
+test("one call for each term, the checks behind a buy, and the odds", () => {
+  const [short, long] = TERMS;
+  const up = stockMetrics(candles(420, 0.0025), LATER);
+  const stock = (score, changes = {}, catalysts = []) => ({ m: { ...up, r21: 5, ...changes }, catalysts, scores: score == null ? { near: null, mid: null, far: null } : { near: { score }, mid: { score }, far: { score } } });
+  const call = (score, changes, term = short, held = false) => stockCall(stock(score, changes), term, held, LATER);
+
+  // Not held: every check passes, strong enough to come back to, or not worth it.
+  expect([80, 60, 40].map((score) => call(score).action)).toEqual(["Buy", "Wait", "Avoid"]);
+  expect(call(60).reason).toBe("Not yet: it scores 60, and a buy needs 70.");
+  expect(call(80, { price: up.sma50 * 1.3, dayChange: -9 }).reason).toBe("Not yet: it crashed in the latest session; it is over 20% above its 50-day average, too far to chase.");
+  expect(call(80, { turnoverCr: 1 })).toMatchObject({ action: "Avoid", tone: "down" }); // strong, but no way out
+  expect([call(null).action, call(80, { young: true, n: 30 }).action, call(80, { glitch: true }).action]).toEqual(["Too new", "Too new", "Check data"]);
+  // Held: the holding's own verdict, which gives the long term more room.
+  expect([call(40, {}, short, true).action, call(40, {}, long, true).action]).toEqual(["Switch", "Watch closely"]);
+  // A holding is sold under the strength the page names for its term.
+  [short, long].forEach((term) => expect([term.leave - 1, term.leave].map((score) => /Get out|Switch/.test(call(score, {}, term, true).action))).toEqual([true, false]));
+
+  // The list a page ticks off says the same as the call.
+  expect(buyChecks(stock(80), "mid", LATER).every((check) => check.ok)).toBe(true);
+  const failed = buyChecks(stock(80, { price: up.sma200 * 0.9 }), "mid", LATER).filter((check) => !check.ok);
+  expect(failed.map((check) => [check.rule, check.level])).toEqual([["Price above its 200-day average", up.sma200], ["Price above its trailing stop", trailingStop(up)]]);
+
+  // Odds: strength helps, a wilder stock has a wider range, a year is wider than a quarter, costs and tax come off.
+  const odds = (score, vol, term = short, more = {}) => oddsFor({ ...up, vol }, stock(score).scores, term, { rank: () => (vol < 29 ? 20 : vol < 42 ? 50 : 90), ...more });
+  expect([20, 40, 60, 80].map((score) => odds(score, 35, long).rose)).toEqual([56, 61, 62, 63]);
+  expect(odds(80, 50).good.r).toBeGreaterThan(odds(80, 35).good.r);
+  expect(odds(80, 35, long).bad.r).toBeLessThan(odds(80, 35).bad.r);
+  expect(odds(80, 300)).toEqual(odds(80, 61)); // nothing wilder was tested, so nothing wilder is claimed
+  const { bad, usual, good } = odds(80, 35);
+  expect([bad.r, usual.r, good.r].map(Math.round)).toEqual([-16, 3, 31]);
+  expect(bad.end).toBeCloseTo(100000 * (1 + bad.r / 100) - charges("buy", 100000) - charges("sell", 100000 * (1 + bad.r / 100)), 6); // a loss pays no tax
+  expect(good.end).toBeCloseTo(100000 + 0.792 * 1000 * good.r - charges("buy", 100000) - charges("sell", 100000 + 1000 * good.r), 6); // 20.8% short-term tax
+  expect(odds(80, 35, long, { year: { long: 200000 } }).good.end).toBeLessThan(odds(80, 35, long).good.end); // the tax-free part is used up
+  expect(odds(null, 35)).toBeNull();
 });
 
 test("name matching and holdings import", () => {
@@ -430,12 +470,12 @@ test("money plan: sells what the rules sell, raises cash weakest first, sizes bu
     ...extra,
   });
   const lines = [
-    holding("STRONG", "Ride the trend", 10, 1000, 75, "Power"),
+    holding("STRONG", "Let it run", 10, 1000, 75, "Power"),
     holding("QUIETA", "Hold", 10, 1000, 62, "Banks"),
     holding("QUIETB", "Hold", 10, 1000, 55, "Autos"),
     holding("WEAKCO", "Switch", 10, 1000, 44, "Metals"),
-    holding("HOTCO", "Book partial", 9, 1200, 80, "Defence"),
-    holding("EXITCO", "Exit", 10, 1000, 20, "Chemicals"),
+    holding("HOTCO", "Book some profit", 9, 1200, 80, "Defence"),
+    holding("EXITCO", "Get out", 10, 1000, 20, "Chemicals"),
     { symbol: "NOPRICE", qty: 5, lots: [{ qty: 5, avg: 10 }] }, // no candles yet: never sold, never counted
   ];
   const sold = (plan) => Object.fromEntries(plan.sells.map((sale) => [sale.line.symbol, sale.qty]));
@@ -464,7 +504,7 @@ test("money plan: sells what the rules sell, raises cash weakest first, sizes bu
   expect(broke.short).toBeCloseTo(100000 - net(broke));
 
   // Bad news on a strong stock is read first, but it is first in line for cash; on a weak one it is an order.
-  const news = holding("NEWSCO", "Review now", 10, 1000, 80, "Media");
+  const news = holding("NEWSCO", "Read the news", 10, 1000, 80, "Media");
   expect(sold(moneyPlan({ lines: [news, lines[1], lines[2]], now: LATER }))).toEqual({});
   expect(moneyPlan({ lines: [news, lines[1], lines[2]], need: 5000, now: LATER }).sells[0].line.symbol).toBe("NEWSCO");
   expect(moneyPlan({ lines: [{ ...news, verdict: { ...news.verdict, sell: true } }], now: LATER }).sells[0]).toMatchObject({ all: true, forCash: false });
@@ -480,7 +520,7 @@ test("money plan: sells what the rules sell, raises cash weakest first, sizes bu
   expect(invest.buys[0]).toMatchObject({ qty: 11, amount: 11000 }); // ₹1,108 at risk over a ₹100 stop = 11 shares, also the 10% cap
   expect(invest.idle).toBeCloseTo(invest.spare - invest.spent);
   // A small holding with a strong setup is topped up to its full size.
-  const adding = moneyPlan({ lines: [holding("STRONG", "Ride the trend", 2, 1000, 75, "Power")], picks: [lines[0]], cash: 100000, now: LATER });
+  const adding = moneyPlan({ lines: [holding("STRONG", "Let it run", 2, 1000, 75, "Power")], picks: [lines[0]], cash: 100000, now: LATER });
   expect(adding.buys[0]).toMatchObject({ add: true, qty: 8 }); // 1% of ₹1.02 lakh over a ₹100 stop = 10 shares, 2 held
   // Poor breadth halves what goes in; anything better invests it all.
   expect([null, 65, 41, 39].map(deployShare)).toEqual([1, 1, 1, 0.5]);
@@ -488,11 +528,11 @@ test("money plan: sells what the rules sell, raises cash weakest first, sizes bu
   expect(moneyPlan({ lines: [holding("PWR", "Hold", 45, 1000, 60, "Power"), holding("BNK", "Hold", 40, 1000, 60, "Banks")], picks: [fresh], cash: 15000, now: LATER }).buys).toEqual([]);
 
   // A stock past a quarter of the money is cut to a fifth, however strong.
-  const heavy = moneyPlan({ lines: [holding("BIG", "Ride the trend", 60, 1000, 90, "Power"), ...lines.slice(1, 6)], now: LATER });
+  const heavy = moneyPlan({ lines: [holding("BIG", "Let it run", 60, 1000, 90, "Power"), ...lines.slice(1, 6)], now: LATER });
   expect(heavy.sells.find((sale) => sale.line.symbol === "BIG")).toMatchObject({ trim: true, forCash: false, qty: Math.ceil(60 - (0.2 * heavy.capital) / 1000) });
   // One cut is enough: with the buys in, the next plan leaves it alone.
-  const strong = (symbol, sector) => ({ ...holding(symbol, "Ride the trend", 0, 1000, 90, sector), name: symbol });
-  const few = [holding("BIG", "Ride the trend", 96, 1000, 90, "Power"), holding("B", "Hold", 2, 1000, 60, "Banks"), holding("C", "Hold", 2, 1000, 60, "Autos")];
+  const strong = (symbol, sector) => ({ ...holding(symbol, "Let it run", 0, 1000, 90, sector), name: symbol });
+  const few = [holding("BIG", "Let it run", 96, 1000, 90, "Power"), holding("B", "Hold", 2, 1000, 60, "Banks"), holding("C", "Hold", 2, 1000, 60, "Autos")];
   const list = ["Metals", "Media", "Paper", "Cement", "Pharma", "Hotels", "Ports", "Telecom"].map((sector) => strong(`IN${sector}`, sector));
   const once = moneyPlan({ lines: few, picks: list, now: LATER });
   expect(once.sells).toMatchObject([{ line: { symbol: "BIG" }, trim: true, qty: 76 }]);
@@ -502,7 +542,7 @@ test("money plan: sells what the rules sell, raises cash weakest first, sizes bu
   expect(risk.largest).toEqual([96000, 20000]);
   expect(risk.stops[0]).toBe(10000);
   expect(risk.stops[1]).toBeCloseTo(2400 + once.buys.reduce((sum, buy) => sum + buy.qty * (1000 - buy.plan.stop), 0));
-  const followed = [{ ...few[0], qty: 20, lots: [{ ...few[0].lots[0], qty: 20 }] }, few[1], few[2], ...once.buys.map((buy) => holding(buy.stock.symbol, "Ride the trend", buy.qty, 1000, 90, buy.stock.sector))];
+  const followed = [{ ...few[0], qty: 20, lots: [{ ...few[0].lots[0], qty: 20 }] }, few[1], few[2], ...once.buys.map((buy) => holding(buy.stock.symbol, "Let it run", buy.qty, 1000, 90, buy.stock.sector))];
   expect(moneyPlan({ lines: followed, picks: list, now: LATER }).sells).toEqual([]);
   // A stock both held and picked counts once: three even holdings are left alone.
   const even = ["X", "Y", "Z"].map((symbol) => holding(symbol, "Hold", 10, 1000, 60, symbol));
@@ -681,7 +721,7 @@ test("tax on a sale, buy dates and the events ahead", () => {
       strengths: { info: ["Company with Low Debt", "Strong Momentum: Price above short, medium and long term moving averages"] },
       weaknesses: { info: ["Decline in Net Profit"] },
     })
-  ).toEqual({ poll: { analysts: 10, buy: 70, hold: 20, sell: 10 }, read: null, strengths: ["Company with Low Debt"], weaknesses: ["Decline in Net Profit"] });
+  ).toEqual({ poll: { analysts: 10, buy: 70, hold: 20, sell: 10 }, read: null, strengths: ["Company with Low Debt"], weaknesses: ["Decline in Net Profit"], checks: [], asOf: null, profitChange: null });
   expect(fromResearch({ rating: null, strengths: { info: [] } })).toBeNull();
 });
 

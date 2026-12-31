@@ -1,22 +1,26 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { Alert, Box, Breadcrumbs, Button, Chip, Container, Grid, Paper, Skeleton, Typography } from "@mui/material";
+import { Alert, Box, Breadcrumbs, Button, Chip, Collapse, Container, Grid, Paper, Skeleton, Snackbar, Typography } from "@mui/material";
+import AddIcon from "@mui/icons-material/Add";
 import BoltIcon from "@mui/icons-material/Bolt";
 import CampaignIcon from "@mui/icons-material/Campaign";
 import FactCheckIcon from "@mui/icons-material/FactCheck";
 import PsychologyIcon from "@mui/icons-material/Psychology";
 import SavingsIcon from "@mui/icons-material/Savings";
 import ShowChartIcon from "@mui/icons-material/ShowChart";
+import { AddHolding } from "../components/Holdings";
 import Outlook from "../components/Outlook";
-import { Catalysts, CopyButton, Plan, QuoteFacts, Research, StockLinks, StopPnl, TONE_COLOR, VerdictChip, rupees } from "../components/StockBits";
+import { Catalysts, Company, CopyButton, Plan, QuoteFacts, StockLinks, rupees } from "../components/StockBits";
+import StockCall from "../components/StockCall";
+import StockChart from "../components/StockChart";
 import { TechnicalReport } from "../components/TechnicalAnalysis";
 import { CardTitle, ChangePill, Reveal, SectionTitle } from "../components/ui";
-import { cachedScan, useBudget, useHoldingStyle, usePortfolio, useQuotes, useRecords, useStockCandles, useStockFeeds, useTaxYear, useTrades } from "../hooks/useStocks";
+import { cachedScan, isPortfolioSaved, useBudget, useHoldingStyle, usePortfolio, useQuotes, useRecords, useResearch, useStockCandles, useStockFeeds, useTaxYear, useTrades } from "../hooks/useStocks";
 import { tokens } from "../theme/theme";
 import { formatInr, formatPercent } from "../utils/formatters";
 import { mergeEvents } from "../utils/stockFeeds";
 import { bearPrompt, stockPrompt } from "../utils/stockPrompts";
-import { CAPS, HORIZONS, UNIVERSE, fairQuote, fullDay, holdingVerdict, horizonScores, istDay, onOneBasis, portfolioSummary, ranker, saleTax, stockFit, stockInfo, stockMetrics, taxNote, weeksOf, yearGains } from "../utils/stocks";
+import { CAPS, HORIZONS, UNIVERSE, fairQuote, fullDay, horizonScores, istDay, onOneBasis, portfolioSummary, ranker, saleTax, stockFit, stockInfo, stockMetrics, taxNote, topPicks, trailingStop, weeksOf, yearGains } from "../utils/stocks";
 
 // The stock-market calendar for the shared technical report: 252 sessions a year, the Nifty as benchmark.
 const MARKET = {
@@ -35,9 +39,12 @@ const MARKET = {
   benchInfo: "Price change over each period next to the Nifty 50. Beating the index means the stock is outperforming the market.",
 };
 
+const DAY = 86400000;
 const HORIZON_ICONS = { near: <BoltIcon />, mid: <ShowChartIcon />, far: <SavingsIcon /> };
 
-function PositionStrip({ position, verdict, year }) {
+// What you hold of it, and the tax if it were all sold today (`year` is the tax year so far; null when it can't be sold).
+// The call itself is in the card below.
+function PositionStrip({ position, year }) {
   const cells = [
     ["You hold", `${position.qty.toLocaleString("en-IN")} @ ${rupees(position.avg)}`],
     ["Worth", formatInr(position.value)],
@@ -45,7 +52,7 @@ function PositionStrip({ position, verdict, year }) {
     ["Portfolio weight", position.weight == null ? "—" : `${position.weight.toFixed(1)}%`],
   ];
   return (
-    <Box sx={{ mt: 3, p: 2, borderRadius: "14px", borderLeft: `3px solid ${TONE_COLOR[verdict.tone]}`, bgcolor: "rgba(148,163,184,0.06)" }}>
+    <Box sx={{ mt: 3, p: 2, borderRadius: "14px", borderLeft: `3px solid ${tokens.gold}`, bgcolor: "rgba(148,163,184,0.06)" }}>
       <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(4, 1fr)" } }}>
         {cells.map(([label, value, color]) => (
           <Box key={label} sx={{ minWidth: 0 }}>
@@ -58,22 +65,11 @@ function PositionStrip({ position, verdict, year }) {
           </Box>
         ))}
       </Box>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", mt: 2 }}>
-        <VerdictChip verdict={verdict} />
-        {verdict.level != null && (
-          <Typography variant="caption" color="text.secondary">
-            {verdict.levelLabel} {rupees(verdict.level)}
-            {verdict.target != null && ` · A good 3 months ${rupees(verdict.target)}`}
-          </Typography>
-        )}
-      </Box>
-      <Typography variant="body2" sx={{ mt: 0.75, lineHeight: 1.5 }}>
-        {verdict.reason}
-      </Typography>
-      <StopPnl position={position} verdict={verdict} />
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, lineHeight: 1.5 }}>
-        <b>Sold in full today:</b> {taxNote(saleTax(position, position.qty, position.m.ltp, Date.now(), year))}
-      </Typography>
+      {year && (
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5, lineHeight: 1.5 }}>
+          <b>Sold in full today:</b> {taxNote(saleTax(position, position.qty, position.m.ltp, Date.now(), year))}
+        </Typography>
+      )}
     </Box>
   );
 }
@@ -87,7 +83,10 @@ function StockPage() {
   const given = useLocation().state?.name;
   const name = info.cap ? info.name : given || quote?.name || info.name;
   const candles = useStockCandles(symbol);
-  const [holdings] = usePortfolio();
+  const research = useResearch(symbol);
+  const [holdings, saveHoldings] = usePortfolio();
+  const [adding, setAdding] = useState(false);
+  const [undo, setUndo] = useState(null);
   const [style] = useHoldingStyle();
   const [budget] = useBudget();
   const [trades] = useTrades();
@@ -102,12 +101,35 @@ function StockPage() {
     const m = stockMetrics(candles.daily);
     const rows = cachedScan();
     const rank = ranker(UNIVERSE.map((stock) => rows[stock.symbol]).filter(Boolean));
-    const catalysts = feeds.catalysts.get(symbol) || [];
-    const scores = horizonScores(m, { rank, catalysts });
+    const scored = (stock, metrics) => {
+      const catalysts = feeds.catalysts.get(stock.symbol) || [];
+      return { ...stock, m: metrics, catalysts, scores: horizonScores(metrics, { rank, catalysts }) };
+    };
+    // Where money could go instead: what passes every check in the saved scan, unless that scan is over a week old.
+    const others = UNIVERSE.filter((stock) => stock.symbol !== symbol && rows[stock.symbol] && !rows[stock.symbol].young && Date.now() - Date.parse(rows[stock.symbol].session) < 7 * DAY).map((stock) => scored(stock, rows[stock.symbol]));
+    const passing = topPicks(others, "mid", others.length);
+    const near = passing.filter((stock) => stock.sector === info.sector);
     const summary = portfolioSummary(holdings, { ...rows, [symbol]: m });
-    const position = summary.lines.find((line) => line.symbol === symbol) || null;
-    return { m, scores, catalysts, position, portfolioValue: summary.value + budget.cash - budget.need, verdict: position ? holdingVerdict(m, scores, catalysts, Date.now(), style) : null };
-  }, [candles, feeds.catalysts, holdings, symbol, style, budget]);
+    return {
+      ...scored(info, m),
+      rank,
+      stronger: others.length < 100 ? null : [...near, ...passing.filter((stock) => !near.includes(stock))].slice(0, 3),
+      position: summary.lines.find((line) => line.symbol === symbol) || null,
+      portfolioValue: summary.value + budget.cash - budget.need,
+    };
+  }, [candles, feeds.catalysts, holdings, symbol, info, budget]);
+  const year = useMemo(() => yearGains(trades, Date.now(), tax), [trades, tax]);
+
+  // Kept until dismissed, so a slip of the finger can be taken back.
+  const change = (next, note) => {
+    setUndo({ holdings, note });
+    saveHoldings(next.holdings);
+    setAdding(false);
+  };
+
+  // A company that merged, changed its symbol or was delisted still has its old prices, and no answer can rest on those.
+  const stale = Boolean(view) && (candles.nifty?.at(-1)?.t ?? Date.now()) - Date.parse(view.m.session) > 5 * DAY;
+  const scorable = Boolean(view) && !view.m.glitch && !view.m.young && !stale;
 
   const price = view?.m.ltp;
   const stock = useMemo(() => ({ ...info, name }), [info, name]);
@@ -156,9 +178,9 @@ function StockPage() {
         <Skeleton width={220} sx={{ mb: 2 }} />
         <Skeleton variant="rounded" height={170} sx={{ borderRadius: "18px", mb: 2.5 }} />
         <Grid container spacing={2.5}>
-          {[0, 1, 2].map((index) => (
-            <Grid item xs={12} md={4} key={index}>
-              <Skeleton variant="rounded" height={420} sx={{ borderRadius: "18px" }} />
+          {[0, 1].map((index) => (
+            <Grid item xs={12} md={6} key={index}>
+              <Skeleton variant="rounded" height={520} sx={{ borderRadius: "18px" }} />
             </Grid>
           ))}
         </Grid>
@@ -200,15 +222,10 @@ function StockPage() {
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, justifyContent: { md: "flex-end" }, mt: 1 }}>
               <ChangePill value={view.m.dayChange} sx={{ fontSize: 15 }} />
               <Typography variant="body2" color="text.secondary">
-                latest session
+                {stale ? fullDay(view.m.session) : "latest session"}
               </Typography>
             </Box>
           </Grid>
-          {quote && (
-            <Grid item xs={12}>
-              <QuoteFacts quote={fairQuote(quote, view.m)} />
-            </Grid>
-          )}
         </Grid>
         {view.m.rebased && !view.m.glitch && (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 2.5, lineHeight: 1.6 }}>
@@ -220,21 +237,54 @@ function StockPage() {
             <b>Coming up:</b> {coming.slice(0, 4).map((event) => `${istDay(event.date)}, ${event.title.replace(" · ", " (")})`).join("; ")}
           </Typography>
         )}
-        {view.position && <PositionStrip position={view.position} verdict={view.verdict} year={yearGains(trades, Date.now(), tax)} />}
+        {view.position && <PositionStrip position={view.position} year={stale ? null : year} />}
+        {view.position && !isPortfolioSaved(holdings) && (
+          <Alert severity="error" sx={{ mt: 2 }}>
+            <b>This browser is not saving your holdings.</b> Its storage is full or switched off, or this is a private window. They will be gone when you close the page.
+          </Alert>
+        )}
+        <Button size="small" variant="outlined" startIcon={<AddIcon />} aria-expanded={adding} onClick={() => setAdding(!adding)} sx={{ mt: 2.5 }}>
+          {view.position ? "Add another buy" : "I own this stock"}
+        </Button>
+        <Collapse in={adding} unmountOnExit>
+          <Box sx={{ mt: 2, maxWidth: 760 }}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+              Saved in this browser only, with no login.{!stale && " The answers below then turn into what to do with your shares."}
+            </Typography>
+            <AddHolding holdings={holdings} change={change} symbol={symbol} />
+          </Box>
+        </Collapse>
       </Paper>
 
-      {view.m.glitch && (
+      {stale && (
+        <Alert severity="warning" sx={{ mb: 3 }}>
+          <b>Last traded on {fullDay(view.m.session)}.</b> It may be suspended, renamed or delisted, so nothing below is up to date.
+        </Alert>
+      )}
+      {view.m.glitch && !stale && (
         <Alert severity="warning" sx={{ mb: 3 }}>
           It opened over 20% from its last close within the past week, which means the shares themselves changed: a split, a bonus or a demerger. Earlier prices are
           scaled to match below, and scores resume once five sessions have followed.
         </Alert>
       )}
-      {!view.m.glitch && !view.m.young ? (
+      {!stale && <StockCall stock={{ ...view, ...stock }} rank={view.rank} research={research} position={view.position} portfolioValue={view.portfolioValue} style={style} year={year} stronger={view.stronger} />}
+
+      <Box sx={{ mb: { xs: 4, md: 5 } }}>
+        <StockChart name={name} candles={data.daily} stop={scorable ? trailingStop(view.m, style) : null} buys={view.position?.lots || []} />
+      </Box>
+
+      <Paper variant="glass" sx={{ p: 2.5, mb: { xs: 4, md: 5 } }}>
+        <CardTitle icon={<FactCheckIcon />} color={tokens.cyan} title="The company" info="Valuation, checks on its yearly accounts, what analysts say, and what Moneycontrol flags. The scores only read prices, so use this as the other side of the argument." />
+        {quote && <QuoteFacts quote={fairQuote(quote, view.m)} sx={{ mb: 2.5 }} />}
+        <Company research={research} />
+      </Paper>
+
+      {scorable ? (
         <Box component="section" sx={{ mb: { xs: 4, md: 5 } }}>
           <SectionTitle
-            eyebrow="Rule-based outlook"
-            title={`${symbol} over the near, mid and far term`}
-            subtitle="Each score is a percentile: 80 means stronger than about 80% of the market on the readings shown below. The market is today's Nifty 500 where a scan is saved on this device, and its usual spread otherwise."
+            eyebrow="Why"
+            title="The scores behind the answers"
+            subtitle="The short-term answer goes by the mid-term score, the long-term one by the far-term score. A score of 80 means stronger than about 80% of the market. The market is today's Nifty 500 where a scan is saved on this device, and its usual spread otherwise."
           />
           <Grid container spacing={2.5}>
             {HORIZONS.map((horizon, index) => (
@@ -264,19 +314,22 @@ function StockPage() {
           </Typography>
         </Box>
       ) : (
-        view.m.young && (
+        view.m.young &&
+        !stale && (
           <Typography color="text.secondary" sx={{ mb: 4 }}>
             Listed too recently to score. The rankings need a little over a year of prices, stops and averages about three months. The indicator readings below work from what there is.
           </Typography>
         )
       )}
 
-      <Paper variant="glass" sx={{ p: 2.5, mb: { xs: 4, md: 5 } }}>
-        <CardTitle icon={<FactCheckIcon />} color={tokens.cyan} title="The company" info="Analyst ratings, and what Moneycontrol flags in the accounts and ownership. The scores above only read prices, so use this as the other side of the argument." />
-        <Research symbol={symbol} />
-      </Paper>
-
-      <TechnicalReport coin={coin} data={data} symbol="₹" currency="INR" headlines={view.catalysts.filter((item) => item.type === "news")} market={MARKET} />
+      {!stale && (
+        <>
+          <Alert severity="info" sx={{ mb: 3 }}>
+            What follows is a second opinion from chart indicators. The answers at the top don't use it, and the two can disagree: indicators read the last hours, days and weeks, the answers a full year.
+          </Alert>
+          <TechnicalReport coin={coin} data={data} symbol="₹" currency="INR" headlines={view.catalysts.filter((item) => item.type === "news")} market={MARKET} />
+        </>
+      )}
 
       <Grid container spacing={2.5} sx={{ mt: { xs: 1.5, md: 2.5 } }}>
         <Grid item xs={12} md={7}>
@@ -298,7 +351,7 @@ function StockPage() {
               Price and volume can't read a balance sheet. These prompts carry the numbers above into whichever assistant you use, and ask for the business,
               financials, ownership, valuation and the case against. Nothing is sent from this page.
             </Typography>
-            {!view.m.glitch && !view.m.young ? (
+            {scorable ? (
               <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
                 <CopyButton variant="contained" text={() => stockPrompt({ stock, m: view.m, scores: view.scores, catalysts: view.catalysts, position: view.position })}>
                   Copy deep-dive prompt
@@ -307,12 +360,30 @@ function StockPage() {
               </Box>
             ) : (
               <Typography variant="body2" color="text.secondary">
-                Available once the stock has three months of clean price history.
+                {stale ? "Not available for a stock that has stopped trading." : "Available once the stock has three months of clean price history."}
               </Typography>
             )}
           </Paper>
         </Grid>
       </Grid>
+      <Snackbar
+        open={Boolean(undo)}
+        autoHideDuration={10000}
+        onClose={(_, reason) => reason !== "clickaway" && setUndo(null)}
+        message={undo?.note}
+        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+        action={
+          <Button
+            size="small"
+            onClick={() => {
+              saveHoldings(undo.holdings);
+              setUndo(null);
+            }}
+          >
+            Undo
+          </Button>
+        }
+      />
     </Container>
   );
 }

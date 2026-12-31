@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import api from "../api/client";
 import StocksDesk from "./StocksDesk";
@@ -23,6 +23,18 @@ const ipoTableData = {
   listedIpo: [issue("Debut Ltd", { listing_date: day(-2), total_subs: 50, last_price: "600", listing_gain: 25 })],
 };
 
+const open = (holdings) => {
+  localStorage.clear();
+  localStorage.setItem("money-portfolio-v1", JSON.stringify(holdings));
+  render(
+    <MemoryRouter>
+      <StocksDesk />
+    </MemoryRouter>
+  );
+};
+const group = (name) => screen.getByRole("region", { name });
+const row = (symbol) => within(group("Leave alone")).getAllByRole("listitem").find((item) => within(item).queryByText(symbol));
+
 test("a sale from the money plan is recorded, taxed and can be undone; the IPOs and the analysis open from there", async () => {
   // Only the holdings, the Nifty and the IPO table answer: the scan gives up early and the plan works without it.
   api.get.mockImplementation((url) => {
@@ -34,14 +46,14 @@ test("a sale from the money plan is recorded, taxed and can be undone; the IPOs 
     { symbol: "TCS", qty: 30, avg: 90, date: "2026-06-01" },
     { symbol: "INFY", qty: 30, avg: 90 },
   ];
-  localStorage.setItem("money-portfolio-v1", JSON.stringify(holdings));
-  render(
-    <MemoryRouter>
-      <StocksDesk />
-    </MemoryRouter>
-  );
+  open(holdings);
 
   expect(await screen.findByText("Sell all 10", {}, { timeout: 20000 })).toBeInTheDocument();
+  // The plan in one sentence, then the orders in three groups. The sale's money finds nothing to go into: both others are full.
+  expect(await screen.findByText(/^Get out of 1 stock \(₹\d+\), keep ₹\d+ in cash for now and leave 2 alone\.$/, {}, { timeout: 20000 })).toBeInTheDocument();
+  expect(within(group("Get out")).getByText("ITC")).toBeInTheDocument();
+  expect(group("Re-invest")).toHaveTextContent(/₹\d+ to put in: these sales, after charges\. 2 stocks pass every check, but none fits/);
+  expect(row("TCS")).toHaveTextContent(/Let it run.*Get out if it closes under ₹[\d.]+ \(-\d+\.\d\d%\), or its strength drops under 50 \(now \d\d\)\..*Put more in\? No need: you hold 30 shares, and the rules buy up to \d /);
   fireEvent.click(screen.getByRole("button", { name: "Mark as done" }));
   fireEvent.change(screen.getByLabelText(/Average fill/), { target: { value: "50" } });
   fireEvent.click(screen.getByRole("button", { name: "Record" }));
@@ -66,4 +78,36 @@ test("a sale from the money plan is recorded, taxed and can be undone; the IPOs 
   fireEvent.click(screen.getByRole("tab", { name: "Deep analysis" }));
   expect(await screen.findByText("What stands out")).toBeInTheDocument();
   expect(screen.getByText("Your money against the Nifty 50")).toBeInTheDocument();
+}, 40000);
+
+test("a holding with nothing to do says when to get out and how much more to buy; with no holdings the plan says what to add", async () => {
+  api.get.mockImplementation((url) => (/index\/history|symbol=(HDFCBANK|RELIANCE|SUNPHARMA|TCS)&/.test(url) ? Promise.resolve({ data: history(false) }) : Promise.reject(new Error("offline"))));
+  open([...["HDFCBANK", "RELIANCE", "SUNPHARMA"].map((symbol) => ({ symbol, qty: 30, avg: 90 })), { symbol: "TCS", qty: 1, avg: 90 }]);
+
+  expect(await screen.findByText("Nothing to sell or buy today: leave your 4 stocks alone.", {}, { timeout: 20000 })).toBeInTheDocument();
+  expect(row("TCS")).toHaveTextContent(/Put more in\? Yes, up to \d+ shares \(≈ ₹[\d,]+\), once you have the cash for it\./);
+  expect(screen.queryByRole("region", { name: "Get out" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Re-invest" })).not.toBeInTheDocument();
+
+  // The holding's own sheet gives the same two answers.
+  fireEvent.click(screen.getByRole("button", { name: "Decision sheet for TCS" }));
+  expect(await screen.findByText("The call")).toBeInTheDocument();
+  expect(screen.getAllByText(/^Get out if/)).toHaveLength(5); // four rows and the sheet
+  expect(screen.getAllByText(/^Yes, up to \d+ shares/)).toHaveLength(2); // its row and the sheet
+
+  // Cash to take out comes before anything is added: shares of the first are sold for it.
+  fireEvent.change(screen.getByLabelText(/Cash I need/), { target: { value: "500" } });
+  expect(await screen.findByText(/^Sell part of 1 stock \(₹\d+\), take out the ₹500 you need and leave 3 alone\.$/)).toBeInTheDocument();
+  expect(row("TCS")).toHaveTextContent(/Put more in\? Not now: the cash you need comes first\./);
+  fireEvent.change(screen.getByLabelText(/Cash I need/), { target: { value: "" } });
+
+  // Cash typed in goes into it, and its row becomes an order.
+  fireEvent.change(screen.getByLabelText(/Cash to invest/), { target: { value: "5000" } });
+  expect(await screen.findByText(/^Put ₹[\d,]+ into 1 strong stock(, keep ₹[\d,]+ in cash for now)? and leave 3 alone\.$/)).toBeInTheDocument();
+  expect(within(group("Re-invest")).getByText(/^Add \d+$/)).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+  fireEvent.click(screen.getByRole("button", { name: /Click again/ }));
+  fireEvent.change(screen.getByLabelText(/Cash to invest/), { target: { value: "" } });
+  expect(await screen.findByText(/^Add your stocks, or type in the cash you want to invest\./)).toBeInTheDocument();
 }, 40000);
