@@ -97,6 +97,13 @@ export const StockInsight = (id) => `${MC_DATA}/extdata/mc-insights?type=c&devic
 
 export const StockSwot = (id, type) => `${MC_DATA}/swot/details?scId=${encodeURIComponent(id)}&type=${type}`;
 
+// Five years of accounts as HTML tables ("income", "ratios" or "cash-flow"), for the whole group ("C") or the company alone ("S").
+export const StockAccounts = (id, table, kind) =>
+  `https://www.moneycontrol.com/mc/widget/mcfinancials/getFinancialData?classic=true&device_type=desktop&referenceId=${table}&requestType=${kind}&frequency=12&scId=${encodeURIComponent(id)}`;
+
+// How profit per share changed over a year.
+export const StockGrowth = (id) => `${MC_DATA}/stock/financial-historical/overview?ex=N&deviceType=W&scId=${encodeURIComponent(id)}`;
+
 // Splits, bonuses, dividends and board meetings, newest first, past ones included.
 export const StockActions = (id) => `${MC_DATA}/stock/corporate-action?deviceType=W&section=all&limit=12&scId=${encodeURIComponent(id)}`;
 

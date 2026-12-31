@@ -1,16 +1,16 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import api from "../api/client";
 import { enqueue } from "../components/Sparkline";
-import { IpoIssues, NIFTY50, StockActions, StockFeed, StockHistory, StockId, StockInsight, StockQuote, StockRating, StockSwot } from "../config/api";
+import { IpoIssues, NIFTY50, StockAccounts, StockActions, StockFeed, StockGrowth, StockHistory, StockId, StockInsight, StockQuote, StockRating, StockSwot } from "../config/api";
 import { ipoBoard, parseIssues, parseOffers } from "../utils/ipo";
 import { catalystIndex, fromActions, linkFeeds, mergeFilings, netDeals, parseActions, parseDeals, parseFilings, parseNews, upcomingEvents } from "../utils/stockFeeds";
-import { UNIVERSE, cleanHoldings, cleanTrades, fromMoneycontrol, fromQuote, fromResearch, istDate, nameIndex, quoteId, sessions, stockInfo, stockMetrics, taxYear } from "../utils/stocks";
+import { UNIVERSE, accountChecks, cleanHoldings, cleanTrades, fromMoneycontrol, fromQuote, fromResearch, istDate, nameIndex, quoteId, sessions, stockInfo, stockMetrics, taxYear } from "../utils/stocks";
 import { moveStored, readStored, writeStored } from "../utils/storage";
 import { useAbortableEffect } from "./useAbortable";
 
 // Everything personal lives in this browser's localStorage and nowhere else: the site is a public
 // static bundle, so nothing about the portfolio may ever be baked into it or sent anywhere.
-const PORTFOLIO_KEY = "money-portfolio-v1";
+export const PORTFOLIO_KEY = "money-portfolio-v1";
 const SCAN_KEY = "money-scan-v1";
 const FILINGS_KEY = "money-filings-v1";
 const STYLE_KEY = "money-style";
@@ -37,7 +37,27 @@ function useStored(key, fallback, clean = same) {
   return [value, save];
 }
 
-export const usePortfolio = () => useStored(PORTFOLIO_KEY, [], cleanHoldings);
+// The holdings. Saving them asks the browser not to clear this site's storage when it runs short of space, and a change
+// made in another tab, such as on a stock's own page, shows here too: this tab's next save would undo it otherwise.
+export function usePortfolio() {
+  const [holdings, save] = useStored(PORTFOLIO_KEY, [], cleanHoldings);
+  useEffect(() => {
+    const follow = (event) => event.key === PORTFOLIO_KEY && save(readStored(PORTFOLIO_KEY, []));
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, [save]);
+  const keep = useCallback(
+    (next) => {
+      save(next);
+      navigator.storage?.persist?.()?.catch?.(() => {});
+    },
+    [save]
+  );
+  return [holdings, keep];
+}
+
+// Whether the browser really kept them: a save fails without a word when its storage is full or switched off.
+export const isPortfolioSaved = (holdings) => JSON.stringify(cleanHoldings(readStored(PORTFOLIO_KEY, []))) === JSON.stringify(holdings);
 
 // How holdings are judged: "short" (a trade of a few weeks) or "long" (the mid and far-term trend).
 export const useHoldingStyle = () => useStored(STYLE_KEY, "short");
@@ -277,22 +297,33 @@ export const useQuotes = (symbols) => usePerStock(symbols, StockQuote, fromQuote
 // Splits, bonuses, dividends and the dates ahead.
 export const useRecords = (symbols) => usePerStock(symbols, StockActions, fromActions);
 
-// Analyst ratings and Moneycontrol's strengths and weaknesses for one stock: undefined while loading, null
-// when it has none.
+// Checks on one company's accounts, with the analyst ratings, strengths and weaknesses Moneycontrol gives it: undefined while
+// loading, null when there are none.
 export function useResearch(symbol) {
   const [research, setResearch] = useState();
 
   useAbortableEffect(
     (signal) => {
       setResearch(undefined);
-      const get = (url) =>
+      const load = (url, options) =>
         api
-          .get(url, { signal, silent: true, cacheKey: url, cacheTtl: 3600000 })
-          .then(({ data }) => data?.data)
+          .get(url, { signal, silent: true, cacheKey: url, cacheTtl: 3600000, ...options })
+          .then(({ data }) => data)
           .catch(() => null);
+      const get = (url, options) => load(url, options).then((answer) => answer?.data);
+      // The whole group's accounts, or the company's own when it has no recent group ones.
+      const accounts = async (id) => {
+        const quote = get(StockQuote(id), { cacheTtl: 300000 });
+        for (const kind of ["C", "S"]) {
+          const [income, ratios, cash] = await Promise.all(["income", "ratios", "cash-flow"].map((table) => load(StockAccounts(id, table, kind), { responseType: "text" })));
+          const found = accountChecks({ income, ratios, cash, sector: (await quote)?.main_sector });
+          if (found) return found;
+        }
+        return null;
+      };
       findQuoteId(symbol)
-        .then((id) => (id ? Promise.all([get(StockRating(id)), get(StockInsight(id)), get(StockSwot(id, "S")), get(StockSwot(id, "W"))]) : []))
-        .then(([rating, insight, strengths, weaknesses]) => !signal.aborted && setResearch(fromResearch({ rating, insight, strengths, weaknesses })))
+        .then((id) => (id ? Promise.all([get(StockRating(id)), get(StockInsight(id)), get(StockSwot(id, "S")), get(StockSwot(id, "W")), accounts(id), get(StockGrowth(id))]) : []))
+        .then(([rating, insight, strengths, weaknesses, found, growth]) => !signal.aborted && setResearch(fromResearch({ rating, insight, strengths, weaknesses, accounts: found, growth })))
         .catch(() => !signal.aborted && setResearch(null));
     },
     [symbol]

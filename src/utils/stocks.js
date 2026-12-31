@@ -514,21 +514,27 @@ const onTick = (price) => {
 // ratchets up with new highs. The usual three were tested too: on strong stocks that only sold the dips.
 export const trailingStop = (m, style = "short") => onTick(Math.max(m.high20, m.price) - HORIZONS.find((h) => h.key === (style === "long" ? "far" : "mid")).stop * m.atr);
 
-// Why the rules wouldn't buy a stock now, or null when they would: they want strong, liquid stocks above their
-// 200-day average, still over their stop, not already far above the 50-day average, and without fresh bad news
-// or a crash in the latest session.
-export function whyNotBuy({ m, scores, catalysts = [] }, key, now = Date.now()) {
+// What has to be true before the rules put money into a stock: strong, liquid, above its 200-day average, still over
+// its stop, not already far above the 50-day average, and without a crash in the latest session or fresh bad news. Each
+// check has its `rule`, whether it passes, `why` it stops a buy when it doesn't, and the reading behind it: a price
+// `level` to compare with the price, or `now` in words.
+export function buyChecks({ m, scores, catalysts = [] }, key, now = Date.now()) {
   const score = scores[key]?.score;
-  if (score == null) return "it has no score yet";
-  if (score < 70) return `it scores ${score}, and a buy needs 70`;
-  if (!(m.turnoverCr >= 5)) return "it trades under ₹5 Cr a day, too thin to get out of quickly";
-  if (!(m.price > m.sma200)) return "it is below its 200-day average";
-  if (!(m.price > trailingStop(m))) return "it closed under its trailing stop";
-  if (crashed(m)) return "it crashed in the latest session";
-  if (badNews(catalysts, now)) return "there is serious bad news about it";
-  if (!(m.price < 1.2 * m.sma50)) return "it is over 20% above its 50-day average, too far to chase";
-  return null;
+  if (score == null) return [{ rule: "A year of prices to score it on", ok: false, why: "it has no score yet", now: `${m.n} sessions so far` }];
+  const stop = trailingStop(m);
+  return [
+    { rule: "A score of 70 or more", ok: score >= 70, why: `it scores ${score}, and a buy needs 70`, now: String(score) },
+    { rule: "Over ₹5 Cr of shares traded a day", ok: m.turnoverCr >= 5, why: "it trades under ₹5 Cr a day, too thin to get out of quickly", now: `₹${(m.turnoverCr || 0).toLocaleString("en-IN", { maximumFractionDigits: m.turnoverCr < 10 ? 1 : 0 })} Cr` },
+    { rule: "Price above its 200-day average", ok: m.price > m.sma200, why: "it is below its 200-day average", level: m.sma200 },
+    { rule: "Price above its trailing stop", ok: m.price > stop, why: "it closed under its trailing stop", level: stop },
+    { rule: "No crash in the latest session", ok: !crashed(m), why: "it crashed in the latest session", now: formatPercent(m.dayChange) },
+    { rule: "No serious bad news this week", ok: !badNews(catalysts, now), why: "there is serious bad news about it" },
+    { rule: "Not over 20% above its 50-day average", ok: m.price < 1.2 * m.sma50, why: "it is over 20% above its 50-day average, too far to chase", level: 1.2 * m.sma50 },
+  ];
 }
+
+// Why the rules wouldn't buy a stock now, or null when they would.
+export const whyNotBuy = (stock, key, now = Date.now()) => buyChecks(stock, key, now).find((check) => !check.ok)?.why ?? null;
 
 export const topPicks = (stocks, key, limit = 10, now = Date.now()) =>
   stocks
@@ -555,13 +561,13 @@ export function positionSize(plan, portfolioValue) {
 
 // What to do with a stock you already hold. `style` is "short" (weeks to months: leave once it is weaker
 // than half the market) or "long" (sit through more: a wider stop, and leave only when it is failing
-// outright). A crash or serious bad news turns the call into "Review now", which still sells (`sell`)
+// outright). A crash or serious bad news turns the call into "Read the news", which still sells (`sell`)
 // when the stock was weak to begin with: those kept falling, while strong ones tended to recover.
 export function holdingVerdict(m, scores, catalysts = [], now = Date.now(), style = "long") {
   const trend = trendVerdict(m, scores, style);
   const bad = badNews(catalysts, now);
   if (!crashed(m) && !bad) return trend;
-  const sell = ["Exit", "Switch"].includes(trend.action);
+  const sell = ["Get out", "Switch"].includes(trend.action);
   const advice = sell
     ? trend.reason
     : m.glitch || m.young
@@ -569,7 +575,7 @@ export function holdingVerdict(m, scores, catalysts = [], now = Date.now(), styl
     : "Don't add for now: strong stocks that fell like this slid a little further for two or three weeks before recovering. Sell if the news breaks your reason to own it, or on a close under the trailing stop.";
   return {
     ...trend,
-    action: "Review now",
+    action: "Read the news",
     tone: "down",
     sell,
     reason: [crashed(m) && `Down ${(-m.dayChange).toFixed(1)}% in the latest session, well outside its usual daily swing.`, bad && `${bad.kind}: ${bad.title}.`.replace(/([.!?])\.$/, "$1"), advice].filter(Boolean).join(" "),
@@ -588,29 +594,91 @@ function trendVerdict(m, scores, style) {
   const stop = { level: trailingStop(m, style), levelLabel: "Trailing stop" };
   const stay = { ...stop, target: tradePlan(m, "mid").target };
   if (m.price < stop.level) {
-    return { action: "Exit", tone: "down", reason: `Closed under its trailing stop (the 20-day high less ${style === "long" ? "eight" : "five"} average daily ranges). The trend you were riding has broken.`, ...stop };
+    return { action: "Get out", tone: "down", reason: `Closed under its trailing stop (the 20-day high less ${style === "long" ? "eight" : "five"} average daily ranges). The trend you were riding has broken.`, ...stop };
   }
   if (strength == null) {
     return m.price < m.sma50
-      ? { action: "Exit", tone: "down", reason: "Under a year of prices to rank it on, and it is below its 50-day average. Stocks in that state kept lagging in testing.", ...stop }
+      ? { action: "Get out", tone: "down", reason: "Under a year of prices to rank it on, and it is below its 50-day average. Stocks in that state kept lagging in testing.", ...stop }
       : { action: "Hold", tone: "neutral", reason: "Under a year of prices to rank it on. Fine while it holds above its 50-day average.", level: m.sma50, levelLabel: "50-day average" };
   }
   const beats = `Strength ${strength}: ${strength < 50 ? `weaker than ${100 - strength}%` : `stronger than ${strength}%`} of the market`;
   if (strength < 30) {
-    return { action: "Exit", tone: "down", reason: `${beats}. Stocks this weak went on trailing the average stock in both halves of the six-year test, so waiting for a recovery has not paid.`, ...stop };
+    return { action: "Get out", tone: "down", reason: `${beats}. Stocks this weak went on trailing the average stock in both halves of the six-year test, so waiting for a recovery has not paid.`, ...stop };
   }
   if (strength < 50) {
     return style === "short"
       ? { action: "Switch", tone: "warn", reason: `${beats}. It isn't broken, but the same money has done better in a stronger stock.`, ...stay }
-      : { action: "Weakening", tone: "warn", reason: `${beats}. Don't add; leave if it drops under 30 or closes under the trailing stop.`, ...stay };
+      : { action: "Watch closely", tone: "warn", reason: `${beats}. Don't add; leave if it drops under 30 or closes under the trailing stop.`, ...stay };
   }
   if (m.r21 > 30) {
-    return { action: "Book partial", tone: "warn", reason: `Up ${m.r21.toFixed(0)}% in a month. Bank a third and let the rest run behind the trailing stop.`, ...stay };
+    return { action: "Book some profit", tone: "warn", reason: `Up ${m.r21.toFixed(0)}% in a month. Bank a third and let the rest run behind the trailing stop.`, ...stay };
   }
   if (strength >= 70) {
-    return { action: "Ride the trend", tone: "up", reason: `${beats}. Leave it alone while it closes above the trailing stop; there is no price at which strength alone is a reason to sell.`, ...stay };
+    return { action: "Let it run", tone: "up", reason: `${beats}. Leave it alone while it closes above the trailing stop; there is no price at which strength alone is a reason to sell.`, ...stay };
   }
   return { action: "Hold", tone: "neutral", reason: `${beats}. Good enough to keep, not to add to.`, ...stay };
+}
+
+// The two terms a stock's page answers for: the `score` a buy goes by, and the strength (mid-term score) a holding is
+// sold under, as trendVerdict() has it.
+export const TERMS = [
+  { key: "short", title: "Short term", span: "weeks to 3 months", score: "mid", leave: 50 },
+  { key: "long", title: "Long term", span: "a year or more", score: "far", leave: 30 },
+];
+
+// One plain answer for one term, { action, tone, reason }. A stock you hold gets its verdict. Any other is a Buy when every
+// check passes, a Wait when it is strong enough to come back to, and otherwise one to Avoid.
+export function stockCall(stock, term, held = false, now = Date.now()) {
+  const { m, scores, catalysts = [] } = stock;
+  if (held || m.glitch || m.young) return holdingVerdict(m, scores, catalysts, now, term.key);
+  const score = scores[term.score]?.score;
+  if (score == null) return { action: "Too new", tone: "neutral", reason: "It has under a year of prices, and the rules need that much to rank it against the market." };
+  const against = buyChecks(stock, term.score, now).filter((check) => !check.ok);
+  if (!against.length) return { action: "Buy", tone: "up", reason: `Stronger than ${score}% of the market, and every check passes.` };
+  const why = `${against.map((check) => check.why).join("; ")}.`;
+  if (score < 50) return { action: "Avoid", tone: "down", reason: `Weaker than ${100 - score}% of the market. The same money has done better in stronger stocks.` };
+  return m.turnoverCr >= 5 ? { action: "Wait", tone: "warn", reason: `Not yet: ${why}` } : { action: "Avoid", tone: "down", reason: `Don't: ${why}` };
+}
+
+// What happened next to stocks like this one. Every week from December 2020 to December 2026, this file's own scores were
+// worked out for the 500 largest companies of that time (AMFI's half-yearly lists, so the ones since delisted are in),
+// bought at the next open and held. Rows are strength bands (a score under 30, 50, 70, and the rest), columns the
+// calmest, middle and wildest third of the market. Each cell: how many of 100 were higher at the end, then the bad (1 in 10
+// did worse), usual (the median) and good case (1 in 10 did better) as logs in units of the stock's own swing over the
+// period. Over calm and wild stocks alike, 7 to 13% ended under the bad line; in the weaker half of the years 14 to 17% did.
+// ponytail: refit with the replay if stockMetrics(), the scores or the terms change.
+const ODDS = {
+  short: [
+    [[49, -1.23, -0.04, 1.36], [51, -1.04, 0.02, 1.21], [46, -1.04, -0.07, 1.15]],
+    [[54, -1.12, 0.11, 1.52], [57, -0.96, 0.15, 1.31], [50, -0.89, 0, 1.29]],
+    [[58, -0.99, 0.19, 1.56], [58, -0.98, 0.17, 1.47], [52, -0.94, 0.04, 1.3]],
+    [[59, -0.96, 0.23, 1.55], [57, -1.02, 0.18, 1.53], [54, -0.98, 0.1, 1.39]],
+  ],
+  long: [
+    [[52, -1.22, 0.06, 1.51], [56, -0.9, 0.15, 1.33], [53, -0.96, 0.07, 1.31]],
+    [[56, -1.08, 0.16, 1.61], [61, -0.83, 0.25, 1.49], [54, -0.85, 0.08, 1.35]],
+    [[62, -0.88, 0.31, 1.8], [62, -0.83, 0.25, 1.61], [55, -0.86, 0.11, 1.43]],
+    [[68, -0.73, 0.48, 2.03], [63, -0.79, 0.34, 1.72], [57, -0.83, 0.17, 1.42]],
+  ],
+};
+
+// The odds for a stock over a term: `rose` of 100, and what `amount` came to in the { bad, usual, good } case, each { r, end }
+// with `r` the price change in % and `end` the rupees left after charges and tax. `year` is the tax year so far.
+// Null when there is no score. The swing is held to the range that was tested.
+export function oddsFor(m, scores, term, { rank = ranker(), amount = 100000, year = {} } = {}) {
+  const score = scores[term.score]?.score;
+  if (score == null || !(m.vol > 0)) return null;
+  const row = score < 30 ? 0 : score < 50 ? 1 : score < 70 ? 2 : 3;
+  const swing = rank("swing", m);
+  const [rose, ...cases] = ODDS[term.key][row][swing < 100 / 3 ? 0 : swing < 200 / 3 ? 1 : 2];
+  const unit = (clamp(m.vol, 20, 61) / 100) * Math.sqrt(HORIZONS.find((h) => h.key === term.score).sessions / 252);
+  const [bad, usual, good] = cases.map((z) => {
+    const r = Math.exp(z * unit) - 1;
+    const worth = amount * (1 + r);
+    const tax = r > 0 ? yearTax({ ...year, [term.key]: (year[term.key] || 0) + worth - amount }) - yearTax(year) : 0;
+    return { r: r * 100, end: worth - charges("buy", amount) - charges("sell", worth) - tax };
+  });
+  return { rose, bad, usual, good };
 }
 
 // Suitability notes for the three horizon cards of the technical report (same contract as horizonFit).
@@ -640,22 +708,29 @@ const number = (cell) => {
   return cell != null && cell !== "" && Number.isFinite(value) ? value : null;
 };
 const TICKER = /^[A-Z0-9&-]{1,20}$/;
+export const ISIN = /^IN[EF9][A-Z0-9]{8}\d$/; // INE a company, INF a fund or ETF, IN9 partly paid shares
+// What brokers call the columns, likeliest name first. A "total cost" is not a price, nor a BSE "scrip code" a symbol.
 const COLUMNS = {
-  symbol: /symbol|instrument|scrip|ticker/i,
-  name: /name|stock|company|security/i,
-  isin: /isin/i,
-  qty: /qty|quantity|shares|units/i,
-  avg: /avg|average|cost|buy price/i,
-  date: /date|bought/i,
+  symbol: [/symbol|ticker/i, /instrument/i, /scrip(?!.*code)/i],
+  name: [/name|stock|company|security/i],
+  isin: [/isin/i],
+  qty: [/qty|quantity/i, /shares|units/i],
+  avg: [/avg|average/i, /(buy|purchase|cost).*(price|rate)/i, /^(?!.*(total|value|amount|invested)).*cost/i, /^(price|rate)$/i],
+  date: [/(buy|purchase) date|bought/i, /\bdate/i],
 };
+const columnAt = (cells, key, not = -1) => COLUMNS[key].map((pattern) => cells.findIndex((cell, i) => i !== not && pattern.test(cell))).find((i) => i >= 0) ?? -1;
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
 
-// A buy date as "YYYY-MM-DD" (date inputs, the CSV backup) or "DD-MM-YYYY" / "DD/MM/YYYY" (how Indian
-// brokers print it) → "YYYY-MM-DD"; null when unreadable or in the future.
+// A buy date as "YYYY-MM-DD" (date inputs, the CSV backup; a time after it is dropped), "DD-MM-YYYY" / "DD/MM/YYYY" or
+// "26-Aug-2025" (how Indian brokers print it) or a day number (how Excel stores it) → "YYYY-MM-DD"; null when
+// unreadable or in the future.
 export function parseDay(text, now = Date.now()) {
   const s = String(text ?? "").trim();
-  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ]\d.*)?$/.exec(s);
   const dmy = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s);
-  const [y, mo, d] = (iso ? iso.slice(1) : dmy ? [dmy[3], dmy[2], dmy[1]] : [0]).map(Number);
+  const named = /^(\d{1,2})[-/. ]([a-z]{3})[a-z]*[-/., ]+(\d{4}|\d{2})$/i.exec(s);
+  if (/^\d{5}(\.\d+)?$/.test(s)) return parseDay(new Date((Math.floor(Number(s)) - 25569) * DAY).toISOString().slice(0, 10), now); // 25569 is 1 January 1970
+  const [y, mo, d] = (iso ? iso.slice(1) : dmy ? [dmy[3], dmy[2], dmy[1]] : named ? [named[3].padStart(4, "20"), MONTHS.indexOf(named[2].toLowerCase()) + 1, named[1]] : [0]).map(Number);
   const date = new Date(Date.UTC(y, mo - 1, d));
   return y > 1900 && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d && date.getTime() <= now + IST ? date.toISOString().slice(0, 10) : null;
 }
@@ -667,43 +742,87 @@ export const cleanHoldings = (list) =>
     .map((h) => ({ symbol: String(h?.symbol || ""), qty: Number(h?.qty), avg: Number(h?.avg), date: parseDay(h?.date) || undefined }))
     .filter((h) => TICKER.test(h.symbol) && h.qty > 0 && h.avg >= 0);
 
-// Pasted holdings → lots [{ symbol, qty, avg, date? }]. Takes plain "SYMBOL, QTY, AVG[, DATE]" lines or a broker export
-// with a header row (Zerodha, Groww, Upstox…): columns are found by name and the stock by ticker,
-// ISIN or company name. Rows it can't read come back in `skipped`.
+// Pasted or uploaded holdings → lots [{ symbol, qty, avg, date? }]. Takes plain "SYMBOL, QTY, AVG[, DATE]" lines, an AI's
+// answer with those lines in a code block, or a broker export with a header row (Zerodha, Groww, Upstox…): columns are
+// found by name and the stock by ISIN, ticker or company name. Of a workbook's sheets (split by form feeds) the first
+// with holdings counts: Zerodha's repeats the same shares on a second one. Also gives the rows it couldn't read
+// (`skipped`, each { row, why }), the ISINs and symbols it doesn't know (`unknown`; once looked up they can be given in
+// `index.isins`, as null when NSE has none, with what was probably `meant`), whether it was a `table` with a header, and
+// the stocks whose count includes `pledged` shares.
+// Two kinds of table are left alone, since a guess would bring in wrong numbers: one whose `columns` have names it can't
+// match, and a list of `trades`, whose sales would count as shares owned.
 export function parseHoldings(text, index = nameIndex()) {
+  const answer = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((block) => block[1]).join("\n");
+  const sheets = (answer || text).split("\f").map((sheet) => parseSheet(sheet, index, Boolean(answer)));
+  return sheets.find((sheet) => sheet.holdings.length) || sheets.find((sheet) => sheet.trades || sheet.columns || sheet.skipped.length) || sheets[0];
+}
+
+function parseSheet(text, index, fromAi) {
+  const tabbed = text.includes("\t"); // a sheet, a web page or a copied table
+  const nothing = { holdings: [], skipped: [], unknown: [] };
   const rows = text
     .split(/\r?\n/)
-    .filter((line) => line.trim())
-    .map((line) => (line.includes("\t") ? line.split("\t").map((cell) => cell.trim()) : csvCells(line)));
-  if (!rows.length) return { holdings: [], skipped: [] };
-  const header = rows[0].every((cell) => number(cell) == null) ? rows[0] : null;
-  const column = (key, fallback) => (header ? header.findIndex((cell) => COLUMNS[key].test(cell)) : fallback);
-  const at = { symbol: column("symbol", 0), name: column("name", -1), isin: column("isin", -1), qty: column("qty", 1), avg: column("avg", 2), date: column("date", 3) };
+    .filter((line) => line.trim() && !/^\s*```/.test(line))
+    .map((line) => (line.includes("\t") ? line.split("\t").map((cell) => cell.trim()) : csvCells(line)))
+    .filter((cells) => cells.some(Boolean));
+  const inWords = (cells) => cells.every((cell) => number(cell) == null);
+  // Brokers put the client's id, dates and totals above the table, so its header is the first row that names a stock and a quantity.
+  const top = rows.findIndex((cells) => cells.length > 2 && inWords(cells) && columnAt(cells, "qty") >= 0 && ["symbol", "name", "isin"].some((key) => columnAt(cells, key) >= 0));
+  const header = rows[top];
+  if (header && rows.some((cells) => cells.some((cell, i) => /^sell$/i.test(cell) && /type|side|action|buy/i.test(header[i])))) return { ...nothing, trades: true }; // under "Rating", it is a holding
+  // Without one, a row of three or more names is a header it can't match. In a chat's text, a long "name" is a sentence.
+  const names = header || rows.find((cells) => cells.filter(Boolean).length > 2 && inWords(cells) && (tabbed || cells.every((cell) => cell.split(" ").length < 5)));
+  if (header ? columnAt(header, "avg") < 0 : names) return { ...nothing, columns: names.filter(Boolean) };
+  const at = header
+    ? { symbol: columnAt(header, "symbol"), isin: columnAt(header, "isin"), qty: columnAt(header, "qty"), avg: columnAt(header, "avg"), date: columnAt(header, "date") }
+    : { symbol: 0, isin: -1, qty: 1, avg: 2, date: 3 };
+  at.name = header ? columnAt(header, "name", at.symbol) : -1;
+  // Zerodha leaves pledged shares out of the ones "available" and counts them in columns of their own. They are still owned.
+  const apart = /available/i.test(header?.[at.qty]) ? header.flatMap((cell, i) => (/pledged/i.test(cell) ? [i] : [])) : [];
+  const pledged = new Set();
   const merged = new Map();
   const skipped = [];
+  const unknown = new Set();
 
-  rows.slice(header ? 1 : 0).forEach((cells) => {
-    const raw = (cells[at.symbol] || "").trim();
-    const ticker = raw.toUpperCase().replace(/^(NSE|BSE):/, "").replace(/-(EQ|BE|BZ|SM)$/, "");
-    const name = normName(cells[at.name] ?? raw);
-    const symbol =
-      (index.all.has(ticker) && ticker) ||
-      index.isins.get((cells[at.isin] || "").toUpperCase()) ||
-      index.exact.get(name) ||
-      index.names.get(name) ||
-      (TICKER.test(ticker) ? ticker : null);
-    const qty = number(cells[at.qty]);
+  rows.slice(top + 1).forEach((cells) => {
+    const free = number(cells[at.qty]);
+    const pledges = apart.reduce((total, i) => total + (number(cells[i]) || 0), 0);
+    const qty = free == null ? null : free + pledges;
     const avg = number(cells[at.avg]);
-    const date = parseDay(cells[at.date]) || undefined;
-    if (!symbol || !(qty > 0) || !(avg >= 0)) {
-      skipped.push(cells.join(", "));
+    const sum = /^(grand |sub ?)?total\b/i.test(cells.find(Boolean));
+    if ((sum && !(qty > 0 && avg > 0)) || ((header || fromAi) && !/\d/.test(cells.join("")))) return; // sums and notes; TOTAL is a listed company too, so one with a price is reported
+    const raw = (cells[at.symbol] || cells[at.name] || "").trim();
+    const ticker = raw.toUpperCase().replace(/^(NSE|BSE):/, "").replace(/-(EQ|BE|BZ|SM)$/, "");
+    const code = (cells[at.isin] || ticker).toUpperCase(); // the surest thing to know the stock by
+    const name = normName(cells[at.name] || raw);
+    const known =
+      index.isins.get(code) || // first: ICICI Direct's own short codes can be another company's ticker
+      (index.all.has(ticker) && ticker) ||
+      index.exact.get(name) ||
+      index.names.get(name);
+    // Any other symbol is taken as it is until it has been looked up. In a column of names, only what is written like one.
+    const symbol = known || (!index.isins.has(code) && TICKER.test(ticker) && /[A-Z]/.test(ticker) && !ISIN.test(ticker) && (cells[at.symbol] || raw === ticker) ? ticker : null);
+    const date = parseDay(header || /[^\d.]/.test(cells[at.date]) ? cells[at.date] : null) || undefined; // with no header, a bare number there is a price or a value
+    const wrong = [
+      [sum && !ISIN.test(code), "it looks like a total, not a stock"],
+      // An unquoted 1,250 would be a price of 1.
+      [!tabbed && (header ? cells.slice(header.length).some(Boolean) : cells.slice(3).some((cell) => number(cell) != null)), "it has one number too many: write 1250, not 1,250"],
+      [qty == null, "no quantity to read"],
+      [!(qty > 0), "the quantity isn't above zero"],
+      [avg == null || avg < 0, "no average price to read"],
+    ].find(([is]) => is)?.[1];
+    if (!wrong && !index.isins.has(code) && (ISIN.test(code) || (symbol && !known))) unknown.add(code);
+    if (wrong || !symbol) {
+      const meant = index.meant?.get(code);
+      skipped.push({ row: cells.filter(Boolean).join(", "), why: wrong || (meant ? `NSE has no ${code}. Did you mean ${meant}?` : "no NSE symbol found for it") });
       return;
     }
+    if (pledges > 0) pledged.add(symbol);
     const key = `${symbol} ${date || ""}`; // buys on different days stay separate lots
     const held = merged.get(key);
     merged.set(key, held ? { symbol, qty: held.qty + qty, avg: (held.qty * held.avg + qty * avg) / (held.qty + qty), date } : { symbol, qty, avg, date });
   });
-  return { holdings: [...merged.values()], skipped };
+  return { holdings: [...merged.values()], skipped, unknown: [...unknown], table: Boolean(header), ...(pledged.size && { pledged: [...pledged] }) };
 }
 
 // Folds an import into the stored holdings. A broker export has no buy dates and gives one total per stock:
@@ -949,7 +1068,7 @@ export function taxMoves(lines, year = {}, now = Date.now()) {
 
 // The order holdings are sold in when cash is needed: broken trades first, then weak ones, quiet ones,
 // surging winners (a third of each is booked anyway) and the strongest last.
-const SELL_ORDER = { "Review now": 0, Exit: 0, Switch: 1, Weakening: 1, Hold: 2, "Check data": 2, "Book partial": 3, "Ride the trend": 4 };
+const SELL_ORDER = { "Read the news": 0, "Get out": 0, Switch: 1, "Watch closely": 1, Hold: 2, "Check data": 2, "Book some profit": 3, "Let it run": 4 };
 
 // How much of the spare cash goes in today. Holding cash back in a weak market cost return in testing without
 // cutting the falls much, so it is only halved when breadth is poor (under 40% of stocks above their
@@ -982,8 +1101,8 @@ export function moneyPlan({ lines, picks = [], cash = 0, need = 0, deploy = 1, s
       const t = saleTax(line, line.qty, ltp, now, year);
       const wait = action === "Switch" && t.days != null && t.days <= 30 && t.saving > 0.01 * line.qty * ltp ? t : null;
       let base = 0;
-      if (action === "Exit" || line.verdict.sell || (action === "Switch" && picks.length && !wait)) base = line.qty;
-      else if (action === "Book partial" && !booked(line.symbol)) base = Math.min(line.qty, Math.max(1, Math.round(line.qty / 3)));
+      if (action === "Get out" || line.verdict.sell || (action === "Switch" && picks.length && !wait)) base = line.qty;
+      else if (action === "Book some profit" && !booked(line.symbol)) base = Math.min(line.qty, Math.max(1, Math.round(line.qty / 3)));
       const over = line.qty * ltp > limit && !glitch ? Math.min(line.qty, Math.ceil(line.qty - (0.8 * limit) / ltp)) : 0;
       const trim = over > base;
       base = Math.max(base, over);
@@ -1031,7 +1150,7 @@ export function moneyPlan({ lines, picks = [], cash = 0, need = 0, deploy = 1, s
   const buys = [];
   picks.forEach((stock) => {
     const own = mine.get(stock.symbol);
-    if (own && (own.sell || own.line.verdict.action !== "Ride the trend")) return; // only strong holdings are added to
+    if (own && (own.sell || own.line.verdict.action !== "Let it run")) return; // only strong holdings are added to
     const plan = tradePlan(stock.m, style === "long" ? "far" : "mid");
     const room = Math.min(0.4 * capital - (bySector.get(stock.sector) || 0), budget - charges("buy", budget));
     const qty = Math.min((positionSize(plan, capital)?.qty || 0) - (own ? own.line.qty : 0), Math.floor(room / plan.entry));
@@ -1127,19 +1246,83 @@ export function fromQuote(d) {
 // so the ratios built on them are blanked.
 export const fairQuote = (quote, m, now = Date.now()) => (quote && m?.rebased && now - Date.parse(m.rebased) < 365 * DAY ? { ...quote, pe: null, pb: null, dy: null } : quote);
 
-// Moneycontrol's analyst poll, one-line read and strengths and weaknesses, as background beside the rules.
-// Its price-based remarks ("Below 200 DMA", "Near 52 Week Low") are dropped: the scores cover those.
-export function fromResearch({ rating, insight, strengths, weaknesses } = {}) {
+const SUNK = "Owes more than everything it owns";
+
+// Yes-or-no checks worked out from a company's yearly accounts (Moneycontrol's HTML tables, newest year first), as { asOf, checks },
+// or null when there are none from the last two years. Moneycontrol's own ready-made checks are not used: they pass Vodafone Idea on
+// "low debt". ponytail: a 15-month year counts as a year and a business split off shows as a fall; the tables don't tell.
+export function accountChecks({ income, ratios, cash, sector } = {}) {
+  const [accounts, ratio, flow] = [income, ratios, cash].map((html) => {
+    const rows = [...new DOMParser().parseFromString(String(html || ""), "text/html").querySelectorAll("tr")].map((tr) => [...tr.cells].map((cell) => cell.textContent.replace(/\s+/g, " ").trim()));
+    const years = (rows[0] || []).filter((text) => /^[A-Z][a-z]{2} \d{4}$/.test(text));
+    const line = (name) => (rows.find(([first]) => first === name) || []).slice(1, years.length + 1).map((text) => (/\d/.test(text) ? Number(text.replace(/,/g, "")) : NaN));
+    return { years, line };
+  });
+  const { years } = accounts;
+  const [latest, first] = [years[0], years[years.length - 1]];
+  const profit = accounts.line("Net Profit");
+  if (years.length < 3 || Number(latest.slice(4)) < new Date().getFullYear() - 2 || !profit.length || profit.some(Number.isNaN)) return null;
+
+  const checks = [];
+  const check = (group, ok, text) => checks.push({ group, text, ok });
+  const now = (table, name) => (table.years[0] === latest ? table.line(name)[0] : NaN);
+
+  const losses = profit.filter((value) => value < 0).length;
+  check("Profit", !losses, `${losses ? "Lost money" : "Made a profit"} in ${losses > 0 && losses < years.length ? losses : "each"} of the last ${years.length} years`);
+
+  const lender = /bank|financ|insur/i.test(sector); // money is what they trade in, so their debt and cash say little
+  const gap = latest.slice(4) - first.slice(4);
+  const span = `in ${gap} years`;
+  // Growth passes from 5% a year: less than that only keeps up with prices. Under three years, or with a moved year end, it isn't judged.
+  const grew = (name, values) => {
+    const [to, from] = [values[0], values[values.length - 1]];
+    if (gap < 3 || latest.slice(0, 3) !== first.slice(0, 3) || !(from > 0 && to > 0)) return;
+    const percent = Math.round((to / from - 1) * 100);
+    const ok = percent >= 5 * gap;
+    check("Profit", ok, `${name} ${percent < 0 ? "down" : ok ? "up" : "up only"} ${percent >= 200 ? `${Number((to / from).toPrecision(2))} times` : `${Math.abs(percent)}%`} ${span}`);
+  };
+  if (profit[0] < 0) check("Profit", profit[1] < profit[0], profit[1] >= 0 ? "Fell from a profit to a loss last year" : `Its loss got ${profit[1] < profit[0] ? "smaller" : "bigger"} last year`);
+  else if (profit[profit.length - 1] < 0) check("Profit", true, `From a loss to a profit ${span}`);
+  else grew("Profit", profit);
+  grew(lender ? "Income" : "Sales", accounts.line(lender ? "Total Income" : "Sales"));
+
+  const debt = now(ratio, "Debt to Equity (x)");
+  const earned = now(ratio, "Return on Networth / Equity (%)");
+  if (earned && !(debt < 0)) check("Profit", earned >= 15, earned >= 15 ? "Good return on owners' money last year: 15% or more" : "Return on owners' money under 15% last year");
+
+  const brought = now(flow, "Operating Activities");
+  if (!lender && Number.isFinite(debt)) check("Strength", debt >= 0 && debt <= 1, debt < 0 ? SUNK : debt < 0.05 ? "Has almost no debt" : `Owes ₹${Math.round(debt * 100)} for every ₹100 of owners' money`);
+  if (!lender && Number.isFinite(brought)) check("Strength", brought > 0, `Its business ${brought > 0 ? "brought in" : "used up"} cash last year`);
+
+  const [bad, before] = accounts.line("Gross NPA (%)");
+  if (bad >= 0 && before >= 0) check("Strength", bad <= before, bad === before ? `Bad loans still ${bad}% of all loans` : `Bad loans ${bad < before ? "fell" : "rose"} to ${bad}% of all loans, from ${before}%`);
+  return { asOf: latest, checks };
+}
+
+// The checks on a company's accounts with Moneycontrol's analyst poll, one-line read, strengths and weaknesses, and the change in
+// profit per share over a year in %, as background beside the rules. Its price-based remarks ("Below 200 DMA", "Near 52 Week Low")
+// are dropped: the scores cover those.
+export function fromResearch({ rating, insight, strengths, weaknesses, accounts, growth } = {}) {
   const share = (...names) => (rating?.ratings || []).filter((row) => names.includes(row.name)).reduce((sum, row) => sum + (Number(row.value) || 0), 0);
   const facts = (list) => (Array.isArray(list?.info) ? list.info : []).map(String).filter((text) => !/\bDMA\b|\bS?EMA\b|52.?week|year (low|high|break)|break(out|down)|bullish|bearish|momentum|volume|\bRSI\b|resistance|support|pivot|gain(er|ed)|price/i.test(text));
   const analysts = Number(rating?.analystCount) || 0;
   const [buy, sell] = [share("Buy", "Outperform"), share("Underperform", "Sell")];
-  const read = insight?.classification?.longDesc || null;
+  // It takes a company that owes more than it owns (Vodafone Idea) for one with no debt, so its praise is left out there.
+  const sunk = accounts?.checks.some(({ text }) => text === SUNK);
+  const read = (!sunk && insight?.classification?.longDesc) || null;
+
+  // "-1.19% YoY" → -1.19. Blank for most companies in loss, where a percentage says little.
+  const [, change] = /^\s*([+-]?[\d,]+(?:\.\d+)?)\s*%/.exec(growth?.ttmEpsText) || [];
+  const profitChange = change == null ? null : Number(change.replace(/,/g, ""));
+
   const result = {
     poll: analysts ? { analysts, buy, hold: Math.max(0, Math.min(share("Hold"), 100 - buy - sell)), sell } : null,
     read,
-    strengths: facts(strengths),
+    strengths: facts(strengths).filter((text) => !(sunk && /debt/i.test(text))),
     weaknesses: facts(weaknesses),
+    checks: accounts?.checks || [],
+    asOf: accounts?.asOf || null,
+    profitChange,
   };
-  return result.poll || read || result.strengths.length || result.weaknesses.length ? result : null;
+  return result.poll || read || profitChange != null || [result.strengths, result.weaknesses, result.checks].some((list) => list.length) ? result : null;
 }

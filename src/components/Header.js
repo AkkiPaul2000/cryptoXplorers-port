@@ -1,21 +1,5 @@
-import React, { memo, useEffect, useRef, useState } from "react";
-import {
-  AppBar,
-  Autocomplete,
-  Box,
-  Button,
-  Container,
-  IconButton,
-  InputAdornment,
-  MenuItem,
-  Select,
-  TextField,
-  Toolbar,
-  Typography,
-  createFilterOptions,
-  useScrollTrigger,
-} from "@mui/material";
-import SearchIcon from "@mui/icons-material/Search";
+import React, { Suspense, lazy, memo, useState } from "react";
+import { AppBar, Box, Button, Container, IconButton, MenuItem, Select, Toolbar, Typography, createFilterOptions, useScrollTrigger } from "@mui/material";
 import NewspaperIcon from "@mui/icons-material/Newspaper";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
@@ -24,7 +8,12 @@ import { onMoneySite } from "../config/data";
 import { formatPrice } from "../utils/formatters";
 import CoinImage from "./CoinImage";
 import Logo from "./Logo";
+import SearchBox from "./SearchBox";
 import { ChangePill } from "./ui";
+
+// Brings the stock rules and the Nifty 500 list with it, so it loads on the money side only. If it can't, the page
+// carries on without a search.
+const StockSearch = lazy(() => import("./StockSearch").catch(() => ({ default: () => null })));
 
 const NAV = [
   { to: "/", label: "Markets", end: true },
@@ -55,41 +44,19 @@ function CoinSearch() {
   const { allCoins, symbol } = CryptoState();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
-  const inputRef = useRef(null);
-
-  useEffect(() => {
-    const onKey = (event) => {
-      const typing = /input|textarea|select/i.test(event.target.tagName) || event.target.isContentEditable;
-      if (event.key === "/" && !typing) {
-        event.preventDefault();
-        inputRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
 
   return (
-    <Autocomplete
+    <SearchBox
+      placeholder="Search coins…"
+      label="Search coins"
+      query={query}
+      setQuery={setQuery}
+      onPick={(coin) => navigate(`/coins/${coin.id}`)}
       options={allCoins}
-      value={null}
-      inputValue={query}
-      onInputChange={(_, next, reason) => setQuery(reason === "reset" ? "" : next)}
-      onChange={(_, coin) => {
-        if (!coin) return;
-        setQuery("");
-        inputRef.current?.blur();
-        navigate(`/coins/${coin.id}`);
-      }}
       filterOptions={filterCoins}
       getOptionLabel={(coin) => coin.name || ""}
       isOptionEqualToValue={(option, value) => option.id === value.id}
       noOptionsText="No matching coins"
-      blurOnSelect
-      clearOnBlur
-      handleHomeEndKeys
-      popupIcon={null}
-      sx={{ flex: 1, maxWidth: 380 }}
       renderOption={({ key, ...props }, coin) => (
         <Box component="li" key={coin.id} {...props} sx={{ display: "flex", gap: 1.5, alignItems: "center" }}>
           <CoinImage symbol={coin.symbol} name={coin.name} src={coin.image} size={26} />
@@ -108,27 +75,6 @@ function CoinSearch() {
             <ChangePill value={coin.price_change_percentage_24h} soft={false} sx={{ fontSize: 12 }} />
           </Box>
         </Box>
-      )}
-      renderInput={(params) => (
-        <TextField
-          {...params}
-          inputRef={inputRef}
-          size="small"
-          placeholder="Search coins…"
-          InputProps={{
-            ...params.InputProps,
-            startAdornment: (
-              <InputAdornment position="start">
-                <SearchIcon fontSize="small" sx={{ color: "text.secondary" }} />
-              </InputAdornment>
-            ),
-            endAdornment: (
-              <Box component="kbd" sx={{ display: { xs: "none", md: "inline" }, mr: 0.5 }}>
-                /
-              </Box>
-            ),
-          }}
-        />
       )}
     />
   );
@@ -168,13 +114,17 @@ function Header() {
       }}
     >
       <Container maxWidth="lg">
-        <Toolbar disableGutters sx={{ gap: { xs: 1.5, sm: 3 }, minHeight: { xs: 62, sm: 70 } }}>
+        <Toolbar disableGutters sx={{ gap: { xs: 1, sm: 3 }, minHeight: { xs: 62, sm: 70 } }}>
           <Box component={Link} to={money ? "/money" : "/"} aria-label={`${money ? "Money" : "Crypto"}Xplorers home`} sx={{ display: "flex", flexShrink: 0 }}>
-            <Logo compact={!money} money={money} />
+            <Logo compact money={money} />
           </Box>
 
           {money ? (
-            <Box sx={{ flex: 1 }} />
+            <Box sx={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "center" }}>
+              <Suspense fallback={null}>
+                <StockSearch />
+              </Suspense>
+            </Box>
           ) : (
             <>
               <Box component="nav" aria-label="Main" sx={{ display: { xs: "none", md: "flex" }, gap: 0.5 }}>
@@ -185,7 +135,7 @@ function Header() {
                 ))}
               </Box>
 
-              <Box sx={{ flex: 1, display: "flex", justifyContent: "center" }}>
+              <Box sx={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "center" }}>
                 <CoinSearch />
               </Box>
 
@@ -198,8 +148,15 @@ function Header() {
                 value={currency}
                 onChange={(event) => setCurrency(event.target.value)}
                 inputProps={{ "aria-label": "Display currency" }}
-                renderValue={(code) => `${CURRENCIES.find((item) => item.code === code)?.sign} ${code}`}
-                sx={{ minWidth: { xs: 92, sm: 108 }, fontWeight: 600 }}
+                renderValue={(code) => (
+                  <>
+                    {CURRENCIES.find((item) => item.code === code)?.sign}
+                    <Box component="span" sx={{ display: { xs: "none", sm: "inline" } }}>
+                      {` ${code}`}
+                    </Box>
+                  </>
+                )}
+                sx={{ minWidth: { sm: 108 }, fontWeight: 600 }}
               >
                 {CURRENCIES.map((item) => (
                   <MenuItem key={item.code} value={item.code}>

@@ -100,6 +100,7 @@ const theme = createTheme({
           background: goldGradient,
           boxShadow: `0 10px 24px -10px ${alpha(tokens.gold, 0.7)}`,
           "&:hover": { boxShadow: `0 14px 30px -10px ${alpha(tokens.gold, 0.85)}`, filter: "brightness(1.06)" },
+          "&.Mui-disabled": { backgroundImage: "none" }, // or the grey label sits on the gold
         },
         outlined: { borderColor: alpha(tokens.text, 0.18), color: tokens.text },
       },

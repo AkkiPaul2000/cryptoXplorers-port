@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Box, Button, Chip, Paper, TextField, Tooltip, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import CheckIcon from "@mui/icons-material/Check";
+import CloseIcon from "@mui/icons-material/Close";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import { useResearch } from "../hooks/useStocks";
@@ -264,10 +265,55 @@ export function Plan({ stock, horizon, portfolioValue, held = 0 }) {
   );
 }
 
-// What analysts say and what Moneycontrol flags in the company's accounts and ownership. The scores never
-// look at any of this, so it is shown as the other side of the argument, not added to them.
-export function Research({ symbol }) {
-  const research = useResearch(symbol);
+const Heading = ({ children }) => (
+  <Typography variant="caption" color="text.secondary" fontWeight={700} display="block">
+    {children}
+  </Typography>
+);
+
+// The checks on a company's accounts, with a tick or a cross. Every line is true as it reads.
+function Checks({ checks, asOf }) {
+  return (
+    <Box sx={{ minWidth: 0 }}>
+      <Typography fontWeight={800}>
+        Passes {checks.filter((check) => check.ok).length} of {checks.length} company checks
+      </Typography>
+      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>
+        On its yearly accounts to {asOf}
+      </Typography>
+      <Box sx={{ display: "grid", gap: "10px 20px", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}>
+        {[...new Set(checks.map((check) => check.group))].map((group) => (
+          <Box key={group}>
+            <Heading>{group}</Heading>
+            {checks
+              .filter((check) => check.group === group)
+              .sort((a, b) => b.ok - a.ok)
+              .map(({ text, ok }) => {
+                const Mark = ok ? CheckIcon : CloseIcon;
+                return (
+                  <Box key={text} sx={{ display: "flex", gap: 0.75 }}>
+                    <Mark titleAccess={ok ? "Passes" : "Fails"} sx={{ fontSize: 16, mt: "3px", flexShrink: 0, color: ok ? tokens.up : tokens.orange }} />
+                    <Typography variant="body2" sx={{ lineHeight: 1.55 }}>
+                      {text}
+                    </Typography>
+                  </Box>
+                );
+              })}
+          </Box>
+        ))}
+      </Box>
+    </Box>
+  );
+}
+
+// "Better" holds both for a bigger profit and for a smaller loss: the feed doesn't say which it is. Coming back from a loss
+// makes the percentage run away, so past double it says so in words.
+const profitText = (change) =>
+  change > 100 ? "more than double a year ago, or back from a loss" : change === 0 ? "the same as a year ago" : `${Math.abs(change).toFixed(Math.abs(change) < 10 ? 1 : 0)}% ${change > 0 ? "better" : "lower"} than a year ago`;
+
+// What the company can do, from its accounts, and what analysts and Moneycontrol make of it. The scores never look at any of
+// this, so it is shown as the other side of the argument, not added to them.
+export function Company({ research }) {
   if (!research) {
     return (
       <Typography variant="body2" color="text.secondary">
@@ -275,13 +321,11 @@ export function Research({ symbol }) {
       </Typography>
     );
   }
-  const { poll, read, strengths, weaknesses } = research;
+  const { poll, read, strengths, weaknesses, checks, asOf, profitChange } = research;
   const list = (title, items, color) =>
     items.length > 0 && (
       <Box sx={{ minWidth: 0 }}>
-        <Typography variant="caption" color="text.secondary" fontWeight={700}>
-          {title}
-        </Typography>
+        <Heading>{title}</Heading>
         {items.slice(0, 5).map((text) => (
           <Box key={text} sx={{ display: "flex", gap: 1, alignItems: "baseline" }}>
             <Box sx={{ width: 7, height: 7, borderRadius: "50%", flexShrink: 0, bgcolor: color, transform: "translateY(-1px)" }} />
@@ -294,9 +338,15 @@ export function Research({ symbol }) {
     );
   return (
     <Box sx={{ display: "grid", gap: 1.25 }}>
+      {checks.length > 0 && <Checks checks={checks} asOf={asOf} />}
+      {profitChange != null && (
+        <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
+          <b>Profit per share:</b> {profitText(profitChange)}.
+        </Typography>
+      )}
       {read && (
         <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
-          <b>In short:</b> {read}
+          <b>Moneycontrol's view:</b> {read}
         </Typography>
       )}
       {poll && (
@@ -318,6 +368,8 @@ export function Research({ symbol }) {
   );
 }
 
+export const Research = ({ symbol }) => <Company research={useResearch(symbol)} />;
+
 const crore = (cr) => (cr >= 1e5 ? `₹${(cr / 1e5).toFixed(2)} lakh Cr` : `₹${Math.round(cr).toLocaleString("en-IN")} Cr`);
 
 // Valuation and delivery figures from Moneycontrol's quote feed. Delivery is the share of traded shares
@@ -325,16 +377,20 @@ const crore = (cr) => (cr >= 1e5 ? `₹${(cr / 1e5).toFixed(2)} lakh Cr` : `₹$
 export function QuoteFacts({ quote, sx }) {
   const premium = quote.pe > 0 && quote.industryPe > 0 ? (quote.pe / quote.industryPe - 1) * 100 : null;
   const shift = quote.del5 && quote.del20 ? quote.del5 - quote.del20 : null;
+  // Price over book value, divided by price over profit, leaves profit over book value.
+  const roe = quote.pe > 0 && quote.pb > 0 ? (quote.pb / quote.pe) * 100 : null;
   const cells = [
     ["P/E", quote.pe == null ? "—" : quote.pe < 0 ? "Loss-making" : quote.pe.toFixed(1), premium == null ? "" : `${Math.abs(premium).toFixed(0)}% ${premium >= 0 ? "above" : "below"} industry`],
     ["Industry P/E", quote.industryPe == null ? "—" : quote.industryPe.toFixed(1)],
     ["P/B", quote.pb == null ? "—" : quote.pb.toFixed(1)],
+    ["Return on equity", roe != null ? `${roe.toFixed(roe < 10 ? 1 : 0)}%` : quote.pe < 0 ? "Loss-making" : "—", roe == null ? "" : `₹${roe.toFixed(0)} profit a year on ₹100 of owners' money`],
     ["Dividend yield", quote.dy == null ? "—" : `${quote.dy.toFixed(2)}%`],
     ["Market cap", quote.mcapCr == null ? "—" : crore(quote.mcapCr)],
     ["Delivery, 5 days", quote.del5 == null ? "—" : `${quote.del5.toFixed(0)}% of volume`, shift == null ? "" : `${quote.del20.toFixed(0)}% over 20 days`, shift > 5 ? tokens.up : shift < -5 ? tokens.orange : undefined],
   ];
   return (
-    <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(3, minmax(0, 1fr))", md: "repeat(6, minmax(0, 1fr))" }, ...sx }}>
+    // Wraps by the room there is, and the cells left on a last row share its width.
+    <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, "& > *": { flex: "1 1 130px" }, ...sx }}>
       {cells.map(([label, value, hint, color]) => (
         <Level key={label} label={label} value={value} hint={hint} color={color} />
       ))}
