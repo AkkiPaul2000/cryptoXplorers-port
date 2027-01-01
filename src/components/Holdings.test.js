@@ -371,3 +371,17 @@ test("on a stock's own page the form is for that stock", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Add" }));
   expect(change).toHaveBeenCalledWith({ holdings: [{ symbol: "TCS", qty: 3, avg: 3900.5, date: undefined }] }, "Added 3 shares of TCS");
 });
+
+test("a buy typed in by hand can say what it was for", () => {
+  const change = jest.fn();
+  render(<AddHolding holdings={[]} change={change} symbol="AAA" />);
+  const add = (term) => {
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "5" } });
+    fireEvent.change(screen.getByLabelText("Buy price (₹)"), { target: { value: "100" } });
+    if (term) fireEvent.change(screen.getByLabelText("Bought for"), { target: { value: term } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    return change.mock.calls.pop()[0].holdings[0];
+  };
+  expect(add("near")).toMatchObject({ symbol: "AAA", qty: 5, term: "near" });
+  expect(add().term).toBeUndefined(); // back to the usual style
+});

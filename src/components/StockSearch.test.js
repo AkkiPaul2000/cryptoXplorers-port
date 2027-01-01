@@ -31,7 +31,7 @@ test("lists the user's own stocks with their strength, adds small companies, and
   const hit = (ticker, full_name, exchange = "NSE") => ({ ticker, full_name, exchange, type: "stock" });
   api.get.mockResolvedValue({ data: [hit("AMBICAAGAR", "Ambica Agarbathies"), hit("532335", "Ambica Agarbathies", "BSE"), hit("AMBICA-RE", "Ambica Agarbathies RE")] });
   localStorage.setItem("money-portfolio-v1", JSON.stringify([{ symbol: "ITC", qty: 10, avg: 400 }]));
-  localStorage.setItem("money-scan-v1", JSON.stringify({ v: 2, rows: { ITC: { ltp: 412.5, dayChange: 1.25, r12_1: 60, vol: 20, slope200: 6, fromHigh: -1, r5: 1 } } }));
+  localStorage.setItem("money-scan-v1", JSON.stringify({ v: 5, rows: { ITC: { ltp: 412.5, dayChange: 1.25, r12_1: 60, vol: 20, slope200: 6, fromHigh: -1, r5: 1 } } }));
   render(
     <MemoryRouter initialEntries={["/money"]}>
       <StockSearch />

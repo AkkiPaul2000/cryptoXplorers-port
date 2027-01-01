@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import api from "../api/client";
 import { enqueue } from "../components/Sparkline";
-import { IpoIssues, NIFTY50, StockAccounts, StockActions, StockFeed, StockGrowth, StockHistory, StockId, StockInsight, StockQuote, StockRating, StockSwot } from "../config/api";
+import { IpoIssues, NIFTY50, StockAccounts, StockActions, StockBrokerCalls, StockFeed, StockGrowth, StockHistory, StockId, StockInsight, StockNotices, StockQuote, StockRating, StockSwot, StockTopic } from "../config/api";
 import { ipoBoard, parseIssues, parseOffers } from "../utils/ipo";
 import { catalystIndex, fromActions, linkFeeds, mergeFilings, netDeals, parseActions, parseDeals, parseFilings, parseNews, upcomingEvents } from "../utils/stockFeeds";
+import { aboutCompany, brokerCalls, parseNotices, parseStories, topicSlug } from "../utils/stockNews";
 import { UNIVERSE, accountChecks, cleanHoldings, cleanTrades, fromMoneycontrol, fromQuote, fromResearch, istDate, nameIndex, quoteId, sessions, stockInfo, stockMetrics, taxYear } from "../utils/stocks";
 import { moveStored, readStored, writeStored } from "../utils/storage";
 import { useAbortableEffect } from "./useAbortable";
@@ -81,7 +82,7 @@ const loadCandles = (symbol, signal, resolution = "1D", cached = false) =>
 
 // The last scan's metrics, which also rank a single stock against the market without rescanning it. Rows saved
 // by older rules are ignored: raise the version whenever stockMetrics() changes.
-const SCAN_VERSION = 2;
+const SCAN_VERSION = 5;
 export const cachedScan = () => {
   const { v, rows } = readStored(SCAN_KEY, {});
   return (v === SCAN_VERSION && rows) || {};
@@ -125,7 +126,8 @@ export function useMarket(extra, { scan = false } = {}) {
         .then((nifty) => {
           const { closed } = sessions(nifty);
           const session = closed.length ? istDate(closed[closed.length - 1].t) : null;
-          const stale = (symbol) => force || rows[symbol]?.session !== session;
+          // Older than the last session, that is: between midnight and morning the feed leaves out the day it had the evening before.
+          const stale = (symbol) => force || !(rows[symbol]?.session >= session);
           // Holdings first, so the portfolio and its money plan fill in before the rest of the scan.
           const list = [...new Set([...mine, ...(scan ? UNIVERSE.map((stock) => stock.symbol).filter(stale) : [])])];
           if (isAlive()) setState((current) => ({ ...current, nifty, session, total: list.length, done: 0, failed: [], status: list.length ? "scanning" : "ready" }));
@@ -137,8 +139,8 @@ export function useMarket(extra, { scan = false } = {}) {
                   streak = 0;
                   if (mine.has(symbol)) kept[symbol] = candles;
                   const metrics = stockMetrics(candles);
-                  if (metrics) pending[symbol] = metrics;
-                  else failed.push(symbol); // unknown ticker
+                  if (!metrics) failed.push(symbol); // unknown ticker
+                  else if (!(rows[symbol]?.session > metrics.session)) pending[symbol] = metrics;
                 })
                 .catch((error) => {
                   if (error.code === "ERR_CANCELED") return;
@@ -330,4 +332,41 @@ export function useResearch(symbol) {
   );
 
   return research;
+}
+
+// What is written about one company, for newsReport() and brokerView(): its stories, its notices to the exchanges and the
+// broker calls. They all arrive together. `missing` names what couldn't be read; the rest still counts.
+const NO_NEWS = { loading: true, stories: [], notices: [], calls: [], missing: [] };
+export function useCompanyNews(symbol) {
+  const [news, setNews] = useState(NO_NEWS);
+
+  useAbortableEffect(
+    (signal) => {
+      setNews(NO_NEWS);
+      const get = (url, options) => api.get(url, { signal, silent: true, cacheKey: url, cacheTtl: 1800000, responseType: "text", ...options }).then(({ data }) => data);
+      const load = async () => {
+        const missing = [];
+        const read = (source, url, parse) =>
+          Promise.resolve(url && get(url).then(parse))
+            .catch(() => null)
+            .then((list) => list || (missing.push(source), []));
+        const id = await findQuoteId(symbol).catch(() => null);
+        const quote = id && (await get(StockQuote(id), { cacheTtl: 300000, responseType: "json" }).catch(() => null))?.data;
+        const { cap, name: known } = stockInfo(symbol);
+        const name = (!cap && quote?.SC_FULLNM) || known;
+        const [topic, brokers, notices] = await Promise.all([
+          read("news stories", StockTopic(topicSlug(symbol, name)), (html) => parseStories(html)),
+          read("broker calls", id && StockBrokerCalls(id), (html) => parseStories(html)),
+          read("company notices", quote?.DISPID && StockNotices(quote.DISPID), (html) => parseNotices(html, symbol)),
+        ]);
+        return { loading: false, stories: aboutCompany(topic, symbol, name), notices, calls: brokerCalls([...brokers, ...topic], symbol), missing };
+      };
+      load()
+        .catch(() => ({ ...NO_NEWS, loading: false, missing: ["news"] }))
+        .then((found) => !signal.aborted && setNews(found));
+    },
+    [symbol]
+  );
+
+  return news;
 }

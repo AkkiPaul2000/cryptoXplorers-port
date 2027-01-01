@@ -3,24 +3,28 @@ import { Link, useLocation, useParams } from "react-router-dom";
 import { Alert, Box, Breadcrumbs, Button, Chip, Collapse, Container, Grid, Paper, Skeleton, Snackbar, Typography } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import BoltIcon from "@mui/icons-material/Bolt";
-import CampaignIcon from "@mui/icons-material/Campaign";
 import FactCheckIcon from "@mui/icons-material/FactCheck";
 import PsychologyIcon from "@mui/icons-material/Psychology";
 import SavingsIcon from "@mui/icons-material/Savings";
 import ShowChartIcon from "@mui/icons-material/ShowChart";
 import { AddHolding } from "../components/Holdings";
 import Outlook from "../components/Outlook";
-import { Catalysts, Company, CopyButton, Plan, QuoteFacts, StockLinks, rupees } from "../components/StockBits";
+import { Company, CopyButton, QuoteFacts, StockLinks, rupees } from "../components/StockBits";
 import StockCall from "../components/StockCall";
 import StockChart from "../components/StockChart";
+import StockNews from "../components/StockNews";
+import StockReport from "../components/StockReport";
 import { TechnicalReport } from "../components/TechnicalAnalysis";
 import { CardTitle, ChangePill, Reveal, SectionTitle } from "../components/ui";
-import { cachedScan, isPortfolioSaved, useBudget, useHoldingStyle, usePortfolio, useQuotes, useRecords, useResearch, useStockCandles, useStockFeeds, useTaxYear, useTrades } from "../hooks/useStocks";
+import { cachedScan, isPortfolioSaved, useBudget, useCompanyNews, useHoldingStyle, usePortfolio, useQuotes, useRecords, useResearch, useStockCandles, useStockFeeds, useTaxYear, useTrades } from "../hooks/useStocks";
 import { tokens } from "../theme/theme";
+import { forecast } from "../utils/bets";
 import { formatInr, formatPercent } from "../utils/formatters";
 import { mergeEvents } from "../utils/stockFeeds";
+import { brokerView, newsReport } from "../utils/stockNews";
 import { bearPrompt, stockPrompt } from "../utils/stockPrompts";
-import { CAPS, HORIZONS, UNIVERSE, fairQuote, fullDay, horizonScores, istDay, onOneBasis, portfolioSummary, ranker, saleTax, stockFit, stockInfo, stockMetrics, taxNote, topPicks, trailingStop, weeksOf, yearGains } from "../utils/stocks";
+import { TITLES, planRows, stockReport } from "../utils/stockReport";
+import { CAPS, HORIZONS, UNIVERSE, fairQuote, fullDay, horizonScores, istDate, onOneBasis, portfolioSummary, ranker, saleTax, stockFit, stockInfo, stockMetrics, taxNote, topPicks, trailingStop, weeksOf, yearGains } from "../utils/stocks";
 
 // The stock-market calendar for the shared technical report: 252 sessions a year, the Nifty as benchmark.
 const MARKET = {
@@ -40,6 +44,7 @@ const MARKET = {
 };
 
 const DAY = 86400000;
+const NONE = [];
 const HORIZON_ICONS = { near: <BoltIcon />, mid: <ShowChartIcon />, far: <SavingsIcon /> };
 
 // What you hold of it, and the tax if it were all sold today (`year` is the tax year so far; null when it can't be sold).
@@ -94,12 +99,20 @@ function StockPage() {
   const followed = useMemo(() => [...holdings, { symbol }], [holdings, symbol]);
   const names = useMemo(() => (info.cap || name === symbol ? {} : { [symbol]: name }), [info.cap, symbol, name]);
   const feeds = useStockFeeds(followed, names);
-  const coming = mergeEvents(feeds.events, useRecords([symbol])).get(symbol) || [];
+  const records = useRecords([symbol]);
+  const written = useCompanyNews(symbol);
+  // The dates ahead from every source, and the company's past ones: those tell when its results usually come.
+  const events = useMemo(() => {
+    const ahead = mergeEvents(feeds.events, records).get(symbol) || [];
+    return [...ahead, ...(records?.[symbol]?.events || []).filter((event) => event.date < Date.now() - DAY)];
+  }, [feeds.events, records, symbol]);
 
   const view = useMemo(() => {
     if (!candles.daily || candles.failed) return null;
-    const m = stockMetrics(candles.daily);
     const rows = cachedScan();
+    const fetched = stockMetrics(candles.daily);
+    // Between midnight and morning the feed leaves out the last session, which an evening scan still has.
+    const m = rows[symbol]?.session > fetched?.session ? rows[symbol] : fetched;
     const rank = ranker(UNIVERSE.map((stock) => rows[stock.symbol]).filter(Boolean));
     const scored = (stock, metrics) => {
       const catalysts = feeds.catalysts.get(stock.symbol) || [];
@@ -133,6 +146,16 @@ function StockPage() {
 
   const price = view?.m.ltp;
   const stock = useMemo(() => ({ ...info, name }), [info, name]);
+  const outlook = useMemo(() => (scorable ? forecast(view, { rank: view.rank }) : null), [view, scorable]);
+  const rows = useMemo(() => (view ? planRows(view, outlook, { position: view.position, style, money: view.portfolioValue }) : []), [view, outlook, style]);
+  const own = rows.find((row) => row.key === "own");
+  const splits = records?.[symbol]?.splits || NONE;
+  const news = useMemo(
+    () => newsReport({ ...written, catalysts: feeds.catalysts.get(symbol) || NONE, candles: candles.daily || NONE, nifty: candles.nifty || NONE, splits }),
+    [written, feeds.catalysts, symbol, candles, splits]
+  );
+  const brokers = useMemo(() => brokerView(written.calls, price, Date.now(), splits), [written, price, splits]);
+  const nifty = useMemo(() => (candles.nifty?.length ? stockMetrics(candles.nifty) : null), [candles.nifty]);
   const coin = useMemo(() => ({ id: symbol, symbol, name, cap: info.cap, current_price: view?.m.ltp, metrics: view?.m }), [symbol, name, info.cap, view]);
   const data = useMemo(() => {
     const daily = onOneBasis(candles.daily || []);
@@ -222,7 +245,7 @@ function StockPage() {
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, justifyContent: { md: "flex-end" }, mt: 1 }}>
               <ChangePill value={view.m.dayChange} sx={{ fontSize: 15 }} />
               <Typography variant="body2" color="text.secondary">
-                {stale ? fullDay(view.m.session) : "latest session"}
+                {view.m.day === istDate(Date.now()) ? "today" : fullDay(view.m.day)}
               </Typography>
             </Box>
           </Grid>
@@ -230,11 +253,6 @@ function StockPage() {
         {view.m.rebased && !view.m.glitch && (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 2.5, lineHeight: 1.6 }}>
             Its shares changed on {fullDay(view.m.rebased)}: usually a demerger, sometimes a split or bonus the price feed missed. Earlier prices are scaled to match, and valuation ratios stay blank for a year, while the published ones still count the old company.
-          </Typography>
-        )}
-        {coming.length > 0 && (
-          <Typography variant="body2" sx={{ mt: 2.5, lineHeight: 1.6 }}>
-            <b>Coming up:</b> {coming.slice(0, 4).map((event) => `${istDay(event.date)}, ${event.title.replace(" · ", " (")})`).join("; ")}
           </Typography>
         )}
         {view.position && <PositionStrip position={view.position} year={stale ? null : year} />}
@@ -267,11 +285,24 @@ function StockPage() {
           scaled to match below, and scores resume once five sessions have followed.
         </Alert>
       )}
-      {!stale && <StockCall stock={{ ...view, ...stock }} rank={view.rank} research={research} position={view.position} portfolioValue={view.portfolioValue} style={style} year={year} stronger={view.stronger} />}
+      {!stale && (
+        <>
+          <StockCall stock={{ ...view, ...stock }} rows={rows} rank={view.rank} research={research} position={view.position} money={view.portfolioValue} style={style} year={year} stronger={view.stronger} />
+          <StockReport
+            stock={{ ...view, ...stock }}
+            rows={rows}
+            outlook={outlook}
+            sections={stockReport({ stock: { ...view, ...stock }, rows, nifty, news: written.loading ? null : news, brokers, research, quote: quote && fairQuote(quote, view.m), events })}
+            loading={research === undefined || written.loading}
+          />
+        </>
+      )}
 
       <Box sx={{ mb: { xs: 4, md: 5 } }}>
-        <StockChart name={name} candles={data.daily} stop={scorable ? trailingStop(view.m, style) : null} buys={view.position?.lots || []} />
+        <StockChart name={name} candles={data.daily} outlook={outlook} exit={own?.sell ? null : own?.hold?.exit} stop={own?.hold?.stop ?? (scorable && !outlook ? trailingStop(view.m, style) : null)} buys={view.position?.lots || NONE} />
       </Box>
+
+      <StockNews report={news} view={brokers} loading={written.loading} missing={written.missing} price={price} />
 
       <Paper variant="glass" sx={{ p: 2.5, mb: { xs: 4, md: 5 } }}>
         <CardTitle icon={<FactCheckIcon />} color={tokens.cyan} title="The company" info="Valuation, checks on its yearly accounts, what analysts say, and what Moneycontrol flags. The scores only read prices, so use this as the other side of the argument." />
@@ -284,21 +315,17 @@ function StockPage() {
           <SectionTitle
             eyebrow="Why"
             title="The scores behind the answers"
-            subtitle="The short-term answer goes by the mid-term score, the long-term one by the far-term score. A score of 80 means stronger than about 80% of the market. The market is today's Nifty 500 where a scan is saved on this device, and its usual spread otherwise."
+            subtitle="Each plan goes by its own score. A score of 80 means stronger than about 80% of the market. The market is today's Nifty 500 where a scan is saved on this device, and its usual spread otherwise."
           />
           <Grid container spacing={2.5}>
             {HORIZONS.map((horizon, index) => (
               <Grid item xs={12} md={4} key={horizon.key}>
                 <Reveal delay={index * 90} sx={{ height: "100%" }}>
                   {view.scores[horizon.key] ? (
-                    <Outlook outlook={view.scores[horizon.key]} title={`${horizon.title} · ${horizon.span.toLowerCase()}`} icon={HORIZON_ICONS[horizon.key]} info={horizon.method}>
-                      <Box sx={{ mt: 2.5 }}>
-                        <Plan stock={view} horizon={horizon.key} portfolioValue={view.portfolioValue} held={view.position?.qty} />
-                      </Box>
-                    </Outlook>
+                    <Outlook outlook={view.scores[horizon.key]} title={TITLES[horizon.key].join(" · ")} icon={HORIZON_ICONS[horizon.key]} info={horizon.method} />
                   ) : (
                     <Paper variant="glass" sx={{ p: 2.5, height: "100%" }}>
-                      <CardTitle icon={HORIZON_ICONS[horizon.key]} color={tokens.violet} title={horizon.title} />
+                      <CardTitle icon={HORIZON_ICONS[horizon.key]} color={tokens.violet} title={TITLES[horizon.key].join(" · ")} />
                       <Typography variant="body2" color="text.secondary">
                         Not enough price history to rank it yet: that takes a little over a year of trading.
                       </Typography>
@@ -308,10 +335,6 @@ function StockPage() {
               </Grid>
             ))}
           </Grid>
-          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 2, fontStyle: "italic" }}>
-            The stop trails the 20-day high by five of the stock's average daily ranges (eight for the far term) and rises with it. A good run is one standard
-            deviation up over the period, from its own recent volatility: a yardstick, not a forecast or a place to sell. Not investment advice.
-          </Typography>
         </Box>
       ) : (
         view.m.young &&
@@ -331,41 +354,25 @@ function StockPage() {
         </>
       )}
 
-      <Grid container spacing={2.5} sx={{ mt: { xs: 1.5, md: 2.5 } }}>
-        <Grid item xs={12} md={7}>
-          <Paper variant="glass" sx={{ p: 2.5, height: "100%" }}>
-            <CardTitle icon={<CampaignIcon />} color={tokens.orange} title="Filings, deals and headlines" info="NSE corporate filings, bulk and block deals, and market headlines that name this company, newest first." />
-            {view.catalysts.length ? (
-              <Catalysts items={view.catalysts} limit={10} />
-            ) : (
-              <Typography variant="body2" color="text.secondary">
-                {feeds.loading ? "Loading feeds…" : "Nothing in the current feeds names this company. The News and NSE filings links above search further back."}
-              </Typography>
-            )}
-          </Paper>
-        </Grid>
-        <Grid item xs={12} md={5}>
-          <Paper variant="glass" sx={{ p: 2.5, height: "100%" }}>
-            <CardTitle icon={<PsychologyIcon />} color={tokens.violet} title="Research it with your own AI" />
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2, lineHeight: 1.6 }}>
-              Price and volume can't read a balance sheet. These prompts carry the numbers above into whichever assistant you use, and ask for the business,
-              financials, ownership, valuation and the case against. Nothing is sent from this page.
-            </Typography>
-            {scorable ? (
-              <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-                <CopyButton variant="contained" text={() => stockPrompt({ stock, m: view.m, scores: view.scores, catalysts: view.catalysts, position: view.position })}>
-                  Copy deep-dive prompt
-                </CopyButton>
-                <CopyButton text={() => bearPrompt({ stock, m: view.m, scores: view.scores })}>Copy bear-case prompt</CopyButton>
-              </Box>
-            ) : (
-              <Typography variant="body2" color="text.secondary">
-                {stale ? "Not available for a stock that has stopped trading." : "Available once the stock has three months of clean price history."}
-              </Typography>
-            )}
-          </Paper>
-        </Grid>
-      </Grid>
+      <Paper variant="glass" sx={{ p: 2.5, mt: { xs: 4, md: 5 } }}>
+        <CardTitle icon={<PsychologyIcon />} color={tokens.violet} title="Research it with your own AI" />
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2, lineHeight: 1.6 }}>
+          Price and volume can't read a balance sheet. These prompts carry the numbers above into whichever assistant you use, and ask for the business, financials,
+          ownership, valuation and the case against. Nothing is sent from this page.
+        </Typography>
+        {scorable ? (
+          <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+            <CopyButton variant="contained" text={() => stockPrompt({ stock, m: view.m, scores: view.scores, catalysts: view.catalysts, position: view.position })}>
+              Copy deep-dive prompt
+            </CopyButton>
+            <CopyButton text={() => bearPrompt({ stock, m: view.m, scores: view.scores })}>Copy bear-case prompt</CopyButton>
+          </Box>
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            {stale ? "Not available for a stock that has stopped trading." : "Available once the stock has three months of clean price history."}
+          </Typography>
+        )}
+      </Paper>
       <Snackbar
         open={Boolean(undo)}
         autoHideDuration={10000}

@@ -19,24 +19,29 @@ const listed = (items, limit = 12) => items.slice(0, limit).join(", ") + (items.
 const symbolsOf = (holdings) => [...new Set(holdings.map((h) => h.symbol))];
 const filterStocks = createFilterOptions({ limit: 8, stringify: (stock) => `${stock.symbol} ${stock.name}` });
 
+// What a buy can be for, by horizon. Without one it goes by the style of the desk.
+export const TERM_NAMES = { near: "3 weeks", mid: "3 months", far: "A year or more" };
+
 // `symbol` fixes the stock and leaves its field out, for a stock's own page.
 export function AddHolding({ holdings, change, symbol: fixed }) {
   const [symbol, setSymbol] = useState("");
   const [qty, setQty] = useState("");
   const [avg, setAvg] = useState("");
   const [date, setDate] = useState("");
+  const [term, setTerm] = useState("");
   const ticker = (fixed || symbol).trim().toUpperCase();
   const valid = /^[A-Z0-9&-]{1,20}$/.test(ticker) && Number(qty) > 0 && avg !== "" && Number(avg) >= 0 && (!date || parseDay(date));
   const held = holdings.some((h) => h.symbol === ticker);
 
   const add = (replace) => {
     if (!valid) return;
-    const lot = { symbol: ticker, qty: Number(qty), avg: Number(avg), date: date || undefined };
+    const lot = { symbol: ticker, qty: Number(qty), avg: Number(avg), date: date || undefined, term: term || undefined };
     change({ holdings: [...(replace ? holdings.filter((h) => h.symbol !== ticker) : holdings), lot] }, replace ? `Replaced your ${ticker} holding` : `Added ${plural(lot.qty, "share")} of ${ticker}`);
     setSymbol("");
     setQty("");
     setAvg("");
     setDate("");
+    setTerm("");
   };
 
   return (
@@ -46,7 +51,7 @@ export function AddHolding({ holdings, change, symbol: fixed }) {
         event.preventDefault();
         add(false);
       }}
-      sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr 1fr", sm: `${fixed ? "" : "2fr "}1fr 1fr 1.2fr auto` }, alignItems: "center" }}
+      sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(3, 1fr)", md: `${fixed ? "" : "1.6fr "}1fr 1fr 1.2fr 1.2fr auto` }, alignItems: "center" }}
     >
       {!fixed && (
         <Autocomplete
@@ -82,6 +87,23 @@ export function AddHolding({ holdings, change, symbol: fixed }) {
         inputProps={{ max: istDate(Date.now()) }}
         sx={{ gridColumn: { xs: "1 / -1", sm: "auto" } }}
       />
+      <TextField
+        select
+        size="small"
+        label="Bought for"
+        value={term}
+        onChange={(event) => setTerm(event.target.value)}
+        InputLabelProps={{ shrink: true }}
+        SelectProps={{ native: true }}
+        sx={{ gridColumn: { xs: "1 / -1", sm: "auto" } }}
+      >
+        <option value="">My usual style</option>
+        {Object.entries(TERM_NAMES).map(([key, name]) => (
+          <option key={key} value={key}>
+            {name}
+          </option>
+        ))}
+      </TextField>
       <Button type="submit" variant="contained" disabled={!valid} sx={{ gridColumn: { xs: "1 / -1", sm: "auto" } }}>
         {held ? "Add this buy" : "Add"}
       </Button>

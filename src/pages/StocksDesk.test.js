@@ -8,10 +8,10 @@ jest.mock("react-chartjs-2", () => ({ Line: () => null })); // jsdom has no canv
 
 const stored = (key) => JSON.parse(localStorage.getItem(key));
 // 400 weekdays up to last Friday. FALLER is ITC: it sinks while everything else climbs.
-const history = (falling) => {
+const history = (falling, rate = falling ? -0.002 : 0.001) => {
   const last = Math.floor(Date.now() / 86400000) * 86400 - ((new Date().getUTCDay() + 2) % 7 || 7) * 86400;
   const t = Array.from({ length: 560 }, (_, i) => last - (559 - i) * 86400).filter((s) => new Date(s * 1000).getUTCDay() % 6);
-  const c = t.map((_, i) => 100 * (1 + (falling ? -0.002 : 0.001)) ** i * (1 + 0.01 * Math.sin(i / 2)));
+  const c = t.map((_, i) => 100 * (1 + rate) ** i * (1 + 0.01 * Math.sin(i / 2)));
   return { s: "ok", t, o: c, h: c.map((x) => x * 1.01), l: c.map((x) => x * 0.99), c, v: c.map(() => 5e7) };
 };
 
@@ -53,7 +53,7 @@ test("a sale from the money plan is recorded, taxed and can be undone; the IPOs 
   expect(await screen.findByText(/^Get out of 1 stock \(₹\d+\), keep ₹\d+ in cash for now and leave 2 alone\.$/, {}, { timeout: 20000 })).toBeInTheDocument();
   expect(within(group("Get out")).getByText("ITC")).toBeInTheDocument();
   expect(group("Re-invest")).toHaveTextContent(/₹\d+ to put in: these sales, after charges\. 2 stocks pass every check, but none fits/);
-  expect(row("TCS")).toHaveTextContent(/Let it run.*Get out if it closes under ₹[\d.]+ \(-\d+\.\d\d%\), or its strength drops under 50 \(now \d\d\)\..*Put more in\? No need: you hold 30 shares, and the rules buy up to \d /);
+  expect(row("TCS")).toHaveTextContent(/Let it run.*Get out if it closes under ₹[\d.]+ \(−\d+\.\d%\), or its strength drops under 50 \(now \d\d\)\..*Put more in\? No need: you hold 30 shares, and the rules buy up to \d /);
   fireEvent.click(screen.getByRole("button", { name: "Mark as done" }));
   fireEvent.change(screen.getByLabelText(/Average fill/), { target: { value: "50" } });
   fireEvent.click(screen.getByRole("button", { name: "Record" }));
@@ -105,9 +105,31 @@ test("a holding with nothing to do says when to get out and how much more to buy
   fireEvent.change(screen.getByLabelText(/Cash to invest/), { target: { value: "5000" } });
   expect(await screen.findByText(/^Put ₹[\d,]+ into 1 strong stock(, keep ₹[\d,]+ in cash for now)? and leave 3 alone\.$/)).toBeInTheDocument();
   expect(within(group("Re-invest")).getByText(/^Add \d+$/)).toBeInTheDocument();
+  // Once recorded, the buy keeps the term the plan bought it for.
+  fireEvent.click(within(group("Re-invest")).getByRole("button", { name: "Mark as done" }));
+  fireEvent.click(within(group("Re-invest")).getByRole("button", { name: "Record" }));
+  await waitFor(() => expect(stored("money-portfolio-v1")).toContainEqual(expect.objectContaining({ symbol: "TCS", term: "mid" })));
 
   fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
   fireEvent.click(screen.getByRole("button", { name: /Click again/ }));
   fireEvent.change(screen.getByLabelText(/Cash to invest/), { target: { value: "" } });
   expect(await screen.findByText(/^Add your stocks, or type in the cash you want to invest\./)).toBeInTheDocument();
+}, 40000);
+
+test("past its exit price a weak share is sold, and a strong one is kept with the next exit price", async () => {
+  const answer = { ITC: history(true), INFY: history(false, -0.0003), TCS: history(false) }; // weak, middling, strong
+  api.get.mockImplementation((url) => {
+    const symbol = Object.keys(answer).find((key) => url.includes(`symbol=${key}&`));
+    return symbol || /index\/history/.test(url) ? Promise.resolve({ data: answer[symbol || "TCS"] }) : Promise.reject(new Error("offline"));
+  });
+  open(["ITC", "INFY", "TCS"].map((symbol) => ({ symbol, qty: symbol === "TCS" ? 5 : 10, avg: 75, date: day(-30), term: "mid" })));
+
+  expect(await within(await screen.findByRole("region", { name: "Get out" }, { timeout: 20000 })).findByText(/^It passed its exit price of ₹[\d.]+, and only a strength of 60 or more keeps it/, {}, { timeout: 20000 })).toBeInTheDocument();
+  expect(row("TCS")).toHaveTextContent(/It passed ₹[\d.]+: keep it\. Next exit price ₹[\d.]+ \(\+\d+\.\d%\), last day \d+ \w+ \d{4}Get out if/);
+  expect(screen.getByRole("row", { name: /^INFY/ })).toHaveTextContent(/Time to sell.*Sell now/);
+  expect(screen.getByRole("row", { name: /^TCS/ })).toHaveTextContent(/Let it runStop ₹[\d.]+₹[\d.]+by \d+ \w+ \d{4}/);
+
+  fireEvent.click(screen.getByRole("button", { name: "Decision sheet for TCS" }));
+  expect(await screen.findByText(/^It passed .* Under 60: sell\. Its strength is \d+ now, so you would keep it there\.$/)).toBeInTheDocument();
+  expect(screen.getByText("Bought for 3 months")).toBeInTheDocument();
 }, 40000);

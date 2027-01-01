@@ -36,6 +36,10 @@ export function formatInr(value) {
   return `${sign}₹${abs.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 }
 
+// A share price in Indian grouping; the whole-rupee levels (stops, targets) go without paise.
+export const rupees = (value) =>
+  value == null ? "—" : `₹${value.toLocaleString("en-IN", value >= 250 && Number.isInteger(value) ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 export function formatPercent(value) {
   if (isBlank(value)) return "—";
   const sign = value > 0 ? "+" : "";

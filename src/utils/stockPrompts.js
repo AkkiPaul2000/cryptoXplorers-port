@@ -1,5 +1,5 @@
 import { formatPercent } from "./formatters";
-import { CAPS, HORIZONS, istDay } from "./stocks";
+import { CAPS, HORIZONS, KEEP_AT, fullDay, istDay, tradePlan } from "./stocks";
 
 // Research prompts filled with the desk's live numbers, for pasting into whichever AI the reader
 // already uses. Nothing here calls a model. Portfolio rows carry weights and returns only, and cash as
@@ -22,6 +22,12 @@ const stockLine = ({ symbol, name, sector, cap, m, scores: s }) =>
   `${symbol} | ${name} | ${sector}${cap ? `, ${CAPS[cap].toLowerCase()}` : ""} | 1M ${formatPercent(m.r21)}, 6M ${formatPercent(m.r126)}, 1Y ${formatPercent(m.r252)} | ${formatPercent(m.fromHigh)} from 52-week high | RSI ${m.rsi == null ? "n/a" : m.rsi.toFixed(0)} | scores: ${scores(s)}`;
 
 const price = (value) => `₹${value.toFixed(2)}`;
+// The rules' own plan for a horizon: market prices and a date, nothing about the reader.
+const planLine = (m, key) => {
+  const plan = tradePlan(m, key);
+  return `buy near ${price(plan.entry)}, exit price ${price(plan.target)} (${formatPercent(plan.reward)}) by ${fullDay(plan.until)}, or out after a close under ${price(plan.stop)}`;
+};
+const PLAN_END = `How each plan ends: at the exit price or on the last day the share is sold, unless its mid-term score is still ${KEEP_AT} or more. Then it is kept with a new exit price.`;
 const verdictCell = ({ m, verdict }) =>
   verdict.level == null ? verdict.action : `${verdict.action} (last ${price(m.ltp)}, ${verdict.levelLabel.toLowerCase()} ${price(verdict.level)})`;
 
@@ -102,8 +108,10 @@ Market backdrop: ${mood}
 
 ${HORIZONS.map(
   (horizon) => `${horizon.title.toUpperCase()} (${horizon.span.toLowerCase()})
-${picks[horizon.key].length ? picks[horizon.key].map((stock, i) => `${i + 1}. ${stockLine(stock)}${stock.catalysts.length ? `\n${news(stock.catalysts, 2)}` : ""}`).join("\n") : "(nothing cleared the bar)"}`
+${picks[horizon.key].length ? picks[horizon.key].map((stock, i) => `${i + 1}. ${stockLine(stock)}\n   Plan: ${planLine(stock.m, horizon.key)}${stock.catalysts.length ? `\n${news(stock.catalysts, 2)}` : ""}`).join("\n") : "(nothing cleared the bar)"}`
 ).join("\n\n")}
+
+${PLAN_END}
 
 FOR EACH STOCK
 1. What the business does and why the stock has been moving: results, order book, sector tailwind, re-rating or plain speculation.
@@ -111,6 +119,7 @@ FOR EACH STOCK
 3. Valuation against its own history and its peers. Is the good news already in the price?
 4. The strongest argument against buying it now, and what would prove that argument right.
 5. Verdict for its horizon: Buy, Wait for a better entry (give the level) or Avoid.
+6. The plan: what is dated before its last day (results, ex-dates, lock-in expiries, court or regulator dates), and is the exit price realistic by then? Give your own exit price and date if you would change them.
 
 Then rank the survivors within each horizon and name the one you would drop first if I can only buy three in total.`;
 }
@@ -139,8 +148,13 @@ export function stockPrompt({ stock, m, scores: s, catalysts, position }) {
 WHAT MY RULE-BASED SCREEN SEES (price and volume only, as of the last close)
 ${stockLine({ ...stock, m, scores: s })}
 ${[s.near, s.mid, s.far]
-  .map((view, i) => (view ? `${HORIZONS[i].title}: ${view.score}/100 (${view.label}). ${view.parts.filter((p) => p.weight > 0 && p.detail).map((p) => p.detail).join("; ")}` : `${HORIZONS[i].title}: not enough history`))
+  .map((view, i) =>
+    view
+      ? `${HORIZONS[i].title}: ${view.score}/100 (${view.label}). ${view.parts.filter((p) => p.weight > 0 && p.detail).map((p) => p.detail).join("; ")}. Plan if bought: ${planLine(m, HORIZONS[i].key)}.`
+      : `${HORIZONS[i].title}: not enough history`
+  )
   .join("\n")}
+${PLAN_END}
 ${position ? `I hold it: ${position.weight != null ? `${position.weight.toFixed(1)}% of my portfolio, ` : ""}currently ${formatPercent(position.pnlPct)} on my cost.` : "I do not hold it yet."}
 
 RECENT FILINGS, DEALS AND HEADLINES
@@ -153,7 +167,7 @@ THE NOTE I WANT
 4. Valuation: P/E, EV/EBITDA or P/B against its own 5-year range and two or three peers.
 5. Triggers over the next 3, 12 and 36 months, each with a rough probability.
 6. The bear case: the three most likely ways this investment loses money, and the early signs of each.
-7. Verdict for a near-term trade, a 6-month position and a 3-year holding, with the price levels that would change your mind.`;
+7. Verdict for a three-week trade, a three-month position and a year or longer. For each: an exit price, a date to be out by, the price at which you would admit you were wrong, and how sure you are. Say where you disagree with the plans above and why.`;
 }
 
 export function bearPrompt({ stock, m, scores: s }) {
