@@ -45,9 +45,10 @@ import TrendingDownIcon from "@mui/icons-material/TrendingDown";
 import TrendingUpIcon from "@mui/icons-material/TrendingUp";
 import api from "../api/client";
 import { StockSearch } from "../config/api";
+import BestBets, { KEEP_RULE, gain } from "../components/BestBets";
 import { ToneChip } from "../components/NewsCard";
 import { biasColor } from "../components/Outlook";
-import { ManageHoldings } from "../components/Holdings";
+import { ManageHoldings, TERM_NAMES } from "../components/Holdings";
 import PortfolioAnalysis from "../components/PortfolioAnalysis";
 import SelectButtons from "../components/SelectButtons";
 import { Sparkline } from "../components/Sparkline";
@@ -57,6 +58,7 @@ import { RATING_COLORS } from "../components/TechnicalAnalysis";
 import { CardTitle, ChangePill, SectionTitle } from "../components/ui";
 import { isPortfolioSaved, useBudget, useHoldingStyle, useMarket, usePortfolio, useQuotes, useRecords, useStockFeeds, useTaxYear, useTrades } from "../hooks/useStocks";
 import { tokens } from "../theme/theme";
+import { DAY_TRADE, bestBets, dayTrades } from "../utils/bets";
 import { formatInr, formatPercent, safeUrl, timeAgo } from "../utils/formatters";
 import { IPO_TESTED, bracket, estimateLot, ipoCall, ipoPlan, timesOver } from "../utils/ipo";
 import { analysePortfolio } from "../utils/portfolioRisk";
@@ -64,7 +66,9 @@ import { mergeEvents } from "../utils/stockFeeds";
 import { ipoPrompt, picksPrompt, portfolioPrompt, radarPrompt, stockPrompt } from "../utils/stockPrompts";
 import {
   CAPS,
+  EXITS,
   HORIZONS,
+  KEEP_AT,
   TERMS,
   TESTED,
   UNIVERSE,
@@ -77,6 +81,7 @@ import {
   fillOrder,
   fullDay,
   longFrom,
+  holdingPlan,
   holdingVerdict,
   horizonScores,
   istDate,
@@ -93,6 +98,7 @@ import {
   recency,
   saleTax,
   stockInfo,
+  styleOf,
   taxNote,
   topPicks,
   tradePlan,
@@ -166,7 +172,7 @@ const STYLES = [
   { value: "short", label: "Short-term" },
   { value: "long", label: "Long-term" },
 ];
-const pctFrom = (level, price) => formatPercent((level / price - 1) * 100);
+const pctFrom = (level, price) => gain((level / price - 1) * 100);
 
 // Asks what an order really filled at, then writes it into the holdings, the cash and the tax year.
 function FillForm({ side, symbol, qty, price, max, fill, close }) {
@@ -299,8 +305,8 @@ function addMore(line, { plan, picks, lines, style }) {
 }
 
 // When the rules sell a holding that is staying: the close it has to hold and the strength it has to keep.
-function GetOutIf({ line, style, sx }) {
-  const { m, scores } = line;
+function GetOutIf({ line, sx }) {
+  const { m, scores, style } = line;
   if (m.glitch || m.young) return null; // no levels yet, and the verdict says why
   const strength = scores.mid?.score;
   const { leave } = TERMS.find((term) => term.key === style);
@@ -324,11 +330,12 @@ function GetOutIf({ line, style, sx }) {
   );
 }
 
-// A holding with no order today: when that would change, and whether to add to it.
+// A holding with no order today: its exit price and last day, when else that would change, and whether to add to it.
 function HoldRow({ line, desk, wait }) {
   const { action, reason } = line.verdict;
+  const { hold, m } = line;
   const note = wait
-    ? `Worth switching out of, but ${plural(wait.turning.qty, "share")} turn long-term on ${istDay(wait.longOn)}: waiting ${plural(wait.days, "more day")} saves about ${formatInr(wait.saving)} in tax.`
+    ? `${action === "Switch" ? "Worth switching out of" : "Time to sell"}, but ${plural(wait.turning.qty, "share")} turn long-term on ${istDay(wait.longOn)}: waiting ${plural(wait.days, "more day")} saves about ${formatInr(wait.saving)} in tax.`
     : action === "Switch"
     ? "Worth switching out of, but no stock passes every check today, so there is nothing stronger to move into."
     : action === "Book some profit"
@@ -347,7 +354,18 @@ function HoldRow({ line, desk, wait }) {
         </Typography>
         <VerdictChip verdict={line.verdict} />
       </Box>
-      <GetOutIf line={line} style={desk.style} />
+      <Box>
+        {hold && !wait && (
+          <Typography variant="body2" sx={{ lineHeight: 1.55 }}>
+            {hold.reached && `It passed ${rupees(hold.reached)}: keep it. `}
+            <b>
+              {hold.reached ? "Next exit price" : "Exit price"} {rupees(hold.exit)}
+            </b>{" "}
+            ({pctFrom(hold.exit, m.ltp)}), last day {fullDay(hold.until)}
+          </Typography>
+        )}
+        <GetOutIf line={line} />
+      </Box>
       <Typography variant="body2" sx={{ lineHeight: 1.55 }}>
         <b>Put more in?</b> {addMore(line, desk)}
       </Typography>
@@ -391,7 +409,7 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, fill, events, ipos, ope
     if (!base) return action === "Read the news" ? `Raises the cash you need, and goes first: ${reason}` : `Raises the cash you need: the weakest of what is left (${action.toLowerCase()}, strength ${line.scores?.mid?.score ?? "unknown"}).`;
     const lead = trim
       ? `${share(line.value)} of your money is in this one company, so one bad result would hurt everything. This brings it down to about ${share((line.qty - qty) * line.m.ltp)}, however good it looks.`
-      : action === "Switch" && plan.buys.length
+      : ["Switch", "Time to sell"].includes(action) && plan.buys.length
       ? `${reason} The money goes into the buys below.`
       : reason;
     return forCash ? `${lead} More of it goes to raise the cash you need.` : lead;
@@ -421,7 +439,7 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, fill, events, ipos, ope
         icon={<SavingsIcon />}
         title="Money plan"
         action={<SelectButtons value={style} onChange={setStyle} options={STYLES} label="Holding style" />}
-        info={`Sells come first: what closed under its trailing stop or is weaker than ${weak}, a third of what is up over 30% in a month, and part of what has grown past a quarter of your money. If you need cash, the weakest of the rest goes too. Buys are the strongest stocks in the Nifty 500, with at most 10% of your money in one and 40% in one sector, sized to lose at most 1% of it at the stop. Charges and tax come off before anything is bought.`}
+        info={`Sells come first: what closed under its trailing stop, is weaker than ${weak}, or reached its exit price or last day with a strength under ${KEEP_AT}. Then a third of what is up over 30% in a month, and part of what has grown past a quarter of your money. A share you bought for a set time goes by the rules of that time. If you need cash, the weakest of the rest goes too. Buys are the strongest stocks in the Nifty 500, with at most 10% of your money in one and 40% in one sector, sized to lose at most 1% of it at the stop. Charges and tax come off before anything is bought.`}
       />
       <Typography aria-live="polite" sx={{ mb: 2, maxWidth: 860, fontSize: { xs: "1.1rem", md: "1.25rem" }, fontWeight: 700, lineHeight: 1.45 }}>
         {planInShort(desk, budget, busy)}
@@ -448,7 +466,7 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, fill, events, ipos, ope
         {plan.sells.length > 0 && (
           <Group
             title={plan.sells.some((sale) => sale.all) ? "Get out" : "Sell a part"}
-            note={`A stock goes when it closes under its stop or is weaker than ${weak}. Part of one goes when it shot up or grew too big.${budget.need > 0 ? " Then the weakest go, to raise the cash you need." : ""}`}
+            note={`A stock goes when it closes under its stop, is weaker than ${weak}, or reaches its exit price or last day with a strength under ${KEEP_AT}. Part of one goes when it shot up or grew too big.${budget.need > 0 ? " Then the weakest go, to raise the cash you need." : ""}`}
           >
             {plan.sells.map((sale) => (
               <Order
@@ -487,10 +505,10 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, fill, events, ipos, ope
             {plan.buys.map(({ stock, qty, amount, plan: levels, add }) => {
               const results = dueResults(events.get(stock.symbol));
               return (
-                <Order key={`buy-${stock.symbol}`} tone="up" chip={add ? `Add ${qty}` : `Buy ${qty}`} symbol={stock.symbol} amount={amount} side="buy" qty={qty} price={levels.entry} fill={fill}>
+                <Order key={`buy-${stock.symbol}`} tone="up" chip={add ? `Add ${qty}` : `Buy ${qty}`} symbol={stock.symbol} amount={amount} side="buy" qty={qty} price={levels.entry} fill={(order) => fill({ ...order, term: desk.main })}>
                   <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
-                    {add ? "Adding to your holding" : `${stock.name}, ${stock.sector}`}: stronger than {stock.scores.mid.score}% of the market. Set a stop at <b>{rupees(levels.stop)}</b> ({pctFrom(levels.stop, levels.entry)}) as soon as it fills: you
-                    lose about {formatInr(qty * (levels.entry - levels.stop))} if it is hit. No target: raise the stop as it climbs. A good three months would take it to about {rupees(tradePlan(stock.m, "mid").target)}.
+                    {add ? "Adding to your holding" : `${stock.name}, ${stock.sector}`}: stronger than {stock.scores.mid.score}% of the market. <b>Exit price {rupees(levels.target)}</b> ({gain(levels.reward)}), last day <b>{fullDay(levels.until)}</b>. Get out if it closes
+                    under <b>{rupees(levels.stop)}</b> ({gain(-levels.risk)}): that loses about {formatInr(qty * (levels.entry - levels.stop))}.
                   </Typography>
                   {results && (
                     <Typography variant="body2" sx={{ mt: 0.5, color: tokens.orange }}>
@@ -500,6 +518,12 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, fill, events, ipos, ope
                 </Order>
               );
             })}
+            {plan.buys.length > 0 && (
+              <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 780, lineHeight: 1.6 }}>
+                <b style={{ color: tokens.text }}>How to use the stop:</b> check the price once a day, after 3:30 pm. If it closed under the stop, sell the next morning. In testing that did better than a stop order that fires during the day. Still leave one with your
+                broker if you can't check every day.
+              </Typography>
+            )}
           </Group>
         )}
 
@@ -517,7 +541,7 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, fill, events, ipos, ope
           ))}
 
         {plan.holds.length > 0 && (
-          <Group title="Leave alone" note="No order today. Look again about once a week: each line says what would change that.">
+          <Group title="Leave alone" note={`No order today. Look again about once a week: each line says what would change that. ${KEEP_RULE}`}>
             <Box component="ul" sx={{ display: "grid", gap: 0.75, gridTemplateColumns: "minmax(0, 1fr)", listStyle: "none", m: 0, p: 0 }}>
               {plan.holds.map((line) => (
                 <HoldRow key={line.symbol} line={line} desk={desk} wait={waits.get(line.symbol)} />
@@ -549,6 +573,8 @@ function MoneyPlan({ desk, budget, saveBudget, setStyle, fill, events, ipos, ope
 const orderOf = (plan, line) => {
   const sale = plan.sells.find((order) => order.line.symbol === line?.symbol);
   const buy = plan.buys.find((order) => order.stock.symbol === line?.symbol);
+  const wait = plan.waits.find((x) => x.line.symbol === line?.symbol);
+  if (wait) return `sell on ${istDay(wait.tax.longOn)} (the tax is lower then)`;
   if (sale) return `sell ${sale.all ? `all ${line.qty.toLocaleString("en-IN")}` : `${sale.qty.toLocaleString("en-IN")} of ${line.qty.toLocaleString("en-IN")}`} (≈ ${formatInr(sale.amount)})`;
   return buy ? `buy ${buy.qty.toLocaleString("en-IN")} more (≈ ${formatInr(buy.amount)})` : "hold";
 };
@@ -645,6 +671,11 @@ function Lots({ line, holdings, change }) {
                     inputProps={{ max: istDate(Date.now()), "aria-label": `Buy date of ${line.symbol}, lot ${index + 1}` }}
                     sx={{ "& input": { fontSize: 13, py: 0.25 } }}
                   />
+                  {lot.term && (
+                    <Typography variant="caption" display="block">
+                      Bought for {TERM_NAMES[lot.term].toLowerCase()}
+                    </Typography>
+                  )}
                   <Typography variant="caption" color="text.secondary" display="block">
                     {!lot.date ? "add a date for the tax" : Date.now() < longOn ? `long-term from ${fullDay(istDate(longOn))}` : "long-term"}
                   </Typography>
@@ -671,12 +702,12 @@ function Lots({ line, holdings, change }) {
 // Everything behind one holding's call: the verdict and the money plan's order for it, the tax if it were
 // sold today, the levels that would change the call, the buys, valuation, the company, and what is coming.
 function HoldingSheet({ line, desk, quotes, events, dividends, holdings, change, fill }) {
-  const { m, verdict } = line;
-  const { mood: nifty, plan, style, year } = desk;
+  const { m, verdict, scores } = line;
+  const { mood: nifty, plan, year } = desk;
   const [selling, setSelling] = useState(false);
-  const stop = trailingStop(m, style);
-  const { target } = tradePlan(m, "mid");
+  const stop = trailingStop(m, line.style);
   const leaving = plan.sells.some((sale) => sale.all && sale.line === line);
+  const hold = leaving || line.hold?.sell ? null : line.hold;
   const failing = buyChecks(line, "mid").filter((check) => !check.ok);
   const quote = quotes?.[line.symbol];
   const heading = (text) => (
@@ -698,7 +729,7 @@ function HoldingSheet({ line, desk, quotes, events, dividends, holdings, change,
         <Typography variant="body2" sx={{ mt: 0.75, lineHeight: 1.55 }}>
           {verdict.reason}
         </Typography>
-        {!leaving && <GetOutIf line={line} style={style} sx={{ mt: 1 }} />}
+        {!leaving && <GetOutIf line={line} sx={{ mt: 1 }} />}
         {failing.length > 0 ? (
           <Box sx={{ mt: 1 }}>
             <Typography variant="body2" fontWeight={700}>
@@ -747,11 +778,23 @@ function HoldingSheet({ line, desk, quotes, events, dividends, holdings, change,
         ) : (
           <>
             <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: "1fr 1fr" }}>
-              <Level label="Your P&L at the stop" value={formatInr(line.qty * stop - line.cost)} hint={`${formatInr(line.pnl)} now`} color={signed(line.qty * stop - line.cost)} />
-              <Level label="A good 3 months" value={rupees(target)} hint={pctFrom(target, m.ltp)} color={tokens.up} />
+              {hold && (
+                <>
+                  <Level label={hold.reached ? "Next exit price" : "Exit price"} value={rupees(hold.exit)} hint={pctFrom(hold.exit, m.ltp)} color={tokens.up} />
+                  <Level label="Last day" value={fullDay(hold.until)} hint={hold.over ? "a new plan" : null} />
+                  <Level label="Your P&L at the exit" value={formatInr(line.qty * hold.exit - line.cost)} hint={`${formatInr(line.pnl)} now`} color={signed(line.qty * hold.exit - line.cost)} />
+                </>
+              )}
+              <Level label="Your P&L at the stop" value={formatInr(line.qty * stop - line.cost)} hint={hold ? `at ${rupees(stop)}` : `${formatInr(line.pnl)} now`} color={signed(line.qty * stop - line.cost)} />
               <Level label="50-day average" value={rupees(m.sma50)} hint={pctFrom(m.sma50, m.ltp)} />
               <Level label="200-day average" value={m.sma200 == null ? "—" : rupees(m.sma200)} hint={m.sma200 == null ? "under 200 sessions" : pctFrom(m.sma200, m.ltp)} />
             </Box>
+            {hold && (
+              <Typography variant="body2" sx={{ mt: 1, lineHeight: 1.55 }}>
+                {hold.reached && `It passed ${rupees(hold.reached)}: keep it, the next exit price is ${rupees(hold.exit)}. `}
+                {KEEP_RULE} Its strength is {scores.mid.score} now, so you would {scores.mid.score >= KEEP_AT ? "keep" : "sell"} it there.
+              </Typography>
+            )}
             <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1, lineHeight: 1.5 }}>
               {dividends >= 1 && `Dividends since you bought: about ${formatInr(dividends)}, not in the P&L. `}
               {formatPercent(m.fromHigh)} from the 52-week high.
@@ -801,6 +844,29 @@ function HoldingSheet({ line, desk, quotes, events, dividends, holdings, change,
         {selling && <FillForm side="sell" symbol={line.symbol} qty={line.qty} price={m.ltp} max={line.qty} fill={fill} close={() => setSelling(false)} />}
       </Box>
     </Box>
+  );
+}
+
+// Where a holding is sold: now, on the day its tax drops, or at its exit price and by its last day.
+function ExitCell({ line, plan }) {
+  const { hold, symbol } = line;
+  const wait = plan.waits.find((x) => x.line.symbol === symbol);
+  const [value, hint, color] = plan.sells.some((sale) => sale.all && sale.line.symbol === symbol)
+    ? ["Sell now", null, tokens.down]
+    : wait
+    ? [`Sell on ${istDay(wait.tax.longOn)}`, "lower tax then", tokens.orange]
+    : hold
+    ? [rupees(hold.exit), `by ${fullDay(hold.until)}`, tokens.up]
+    : ["—"];
+  return (
+    <>
+      <Typography variant="body2" fontWeight={800} sx={{ color }}>
+        {value}
+      </Typography>
+      <Typography variant="caption" color="text.secondary">
+        {hint}
+      </Typography>
+    </>
   );
 }
 
@@ -855,7 +921,7 @@ function PortfolioTab({ desk, book, change, fill, saveBudget, saveTax, market, f
           value={formatInr(-atStake)}
           valueColor={atStake > 0 ? tokens.down : undefined}
           hint={summary.value ? `${((atStake / summary.value) * 100).toFixed(1)}% of the portfolio` : ""}
-          info={`What the portfolio would give back from today's prices if every holding closed at its trailing stop (the 20-day high less ${style === "long" ? "eight" : "five"} average daily ranges). Your open risk: keep it to a loss you could take in one bad month.`}
+          info={`What the portfolio would give back from today's prices if every holding closed at its trailing stop (the 20-day high less five average daily ranges, or eight for a share held long-term). Your open risk: keep it to a loss you could take in one bad month.`}
         />
         <Tile
           icon={<RuleIcon />}
@@ -881,25 +947,28 @@ function PortfolioTab({ desk, book, change, fill, saveBudget, saveTax, market, f
         <CardTitle
           icon={<AccountBalanceWalletIcon />}
           title="Holdings"
-          info={`Scores are the near, mid and far-term readings: 80 means stronger than about 80% of the market. The verdict is the first of these rules that fits. Read the news: a crash or serious bad news. Get out: closed under its stop, or a mid-term score under 30. ${style === "short" ? "Switch" : "Watch closely"}: under 50. Book some profit: up over 30% in a month. Let it run: 70 or more. Hold: the rest. Click a holding for what would change its call, its separate buys and to record a sale.`}
+          info={`Scores are the near, mid and far-term readings: 80 means stronger than about 80% of the market. The verdict is the first of these rules that fits. Read the news: a crash or serious bad news. Get out: closed under its stop, or a mid-term score under 30. Time to sell: at its exit price or last day with a mid-term score under ${KEEP_AT}. Switch: under 50, or Watch closely for a share held long-term. Book some profit: up over 30% in a month. Let it run: 70 or more. Hold: the rest. Click a holding for what would change its call, its separate buys and to record a sale.`}
         />
-        <Box sx={{ overflowX: "auto", mx: -1 }}>
+        {/* Wide enough on a phone to show the verdict and the exit price without scrolling. */}
+        <Box sx={{ overflowX: "auto", mx: { xs: -2, md: -1 } }}>
           <Table size="small" sx={tableSx}>
             <TableHead>
               <TableRow>
                 <TableCell>Stock</TableCell>
+                <TableCell>Verdict</TableCell>
+                <TableCell>Exit price</TableCell>
                 <TableCell align="right">Qty · Avg</TableCell>
                 <TableCell align="right">Price</TableCell>
                 <TableCell align="right">Value</TableCell>
                 <TableCell align="right">P&L</TableCell>
                 <TableCell align="center">Near · Mid · Far</TableCell>
-                <TableCell>Verdict</TableCell>
                 <TableCell />
               </TableRow>
             </TableHead>
             <TableBody>
               {lines.map((line, index) => {
                 const expanded = open === line.symbol;
+                const order = orderOf(desk.plan, line);
                 const toggle = () => line.verdict && setOpen(expanded ? null : line.symbol);
                 return (
                   <React.Fragment key={line.symbol}>
@@ -910,8 +979,34 @@ function PortfolioTab({ desk, book, change, fill, saveBudget, saveTax, market, f
                       sx={{ cursor: line.verdict ? "pointer" : "default", animationDelay: `${index * 30}ms`, "& td": { py: 1.1, whiteSpace: "nowrap", ...(expanded && { borderBottom: 0 }) } }}
                     >
                       <TableCell>
-                        <StockName stock={line} width={{ xs: 110, md: 190 }} />
+                        <StockName stock={line} width={{ xs: 96, md: 190 }} />
                       </TableCell>
+                      <TableCell>
+                        {line.verdict ? (
+                          <>
+                            <Tooltip title={line.verdict.reason}>
+                              <span>
+                                <VerdictChip verdict={line.verdict} />
+                              </span>
+                            </Tooltip>
+                            {order !== "hold" && (
+                              <Typography variant="caption" display="block" sx={{ mt: 0.25, color: tokens.orange, fontWeight: 700 }}>
+                                Plan: {order.replace(/ \(.*/, "")}
+                              </Typography>
+                            )}
+                            {line.verdict.level != null && !/^sell all/.test(order) && (
+                              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.25 }}>
+                                {line.verdict.levelLabel.replace("Trailing stop", "Stop")} {rupees(line.verdict.level)}
+                              </Typography>
+                            )}
+                          </>
+                        ) : (
+                          <Typography variant="caption" color="text.secondary">
+                            {busy ? "Loading…" : "No data"}
+                          </Typography>
+                        )}
+                      </TableCell>
+                      <TableCell>{line.verdict && <ExitCell line={line} plan={desk.plan} />}</TableCell>
                       <TableCell align="right">
                         {line.qty.toLocaleString("en-IN")}
                         <Typography variant="caption" color="text.secondary" display="block">
@@ -939,31 +1034,6 @@ function PortfolioTab({ desk, book, change, fill, saveBudget, saveTax, market, f
                       </TableCell>
                       <TableCell align="center">
                         <Scores scores={line.scores} />
-                      </TableCell>
-                      <TableCell>
-                        {line.verdict ? (
-                          <>
-                            <Tooltip title={line.verdict.reason}>
-                              <span>
-                                <VerdictChip verdict={line.verdict} />
-                              </span>
-                            </Tooltip>
-                            {line.verdict.level != null && (
-                              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.25 }}>
-                                {line.verdict.levelLabel} {rupees(line.verdict.level)}
-                              </Typography>
-                            )}
-                            {orderOf(desk.plan, line) !== "hold" && (
-                              <Typography variant="caption" display="block" sx={{ color: tokens.orange, fontWeight: 700 }}>
-                                Plan: {orderOf(desk.plan, line).replace(/ \(.*/, "")}
-                              </Typography>
-                            )}
-                          </>
-                        ) : (
-                          <Typography variant="caption" color="text.secondary">
-                            {busy ? "Loading…" : "No data"}
-                          </Typography>
-                        )}
                       </TableCell>
                       <TableCell align="right">
                         <IconButton
@@ -993,7 +1063,7 @@ function PortfolioTab({ desk, book, change, fill, saveBudget, saveTax, market, f
                     </TableRow>
                     {line.verdict && (
                       <TableRow>
-                        <TableCell colSpan={8} sx={{ py: 0, ...(!expanded && { borderBottom: 0 }) }}>
+                        <TableCell colSpan={9} sx={{ py: 0, ...(!expanded && { borderBottom: 0 }) }}>
                           {/* On a phone the table is wider than the screen; the sheet stays as wide as the screen. */}
                           <Collapse in={expanded} unmountOnExit sx={{ position: { xs: "sticky", md: "static" }, left: 0, width: { xs: "calc(100vw - 88px)", md: "auto" } }}>
                             <HoldingSheet line={line} desk={desk} quotes={quotes} events={feeds.events.get(line.symbol) || []} dividends={paid.get(line.symbol)} holdings={holdings} change={change} fill={fill} />
@@ -1200,12 +1270,57 @@ function TrackRecord() {
             </TableBody>
           </Table>
         </Box>
+        <Typography fontWeight={800} sx={{ mt: 2.5 }}>
+          What came of the exit prices
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.55, maxWidth: 820 }}>
+          The 12 strongest buys of every week, sold at the exit price, on the last day, or the morning after a close under the stop, whichever came first. After charges, before tax. The yearly figures are for an account of five such buys that always moved
+          on to the next one. The money plan keeps a share that still has a strength of {KEEP_AT} or more: selling every share at its exit price made it about 7 points a year less, as that cuts off the few big winners.
+        </Typography>
+        <Box sx={{ overflowX: "auto", mx: -1, mt: 0.5 }}>
+          <Table size="small" sx={tableSx}>
+            <TableHead>
+              <TableRow>
+                <TableCell>Held up to</TableCell>
+                {["Got the exit price", "Made money", "Average a buy", "A year", "A year since 2024", "Deepest fall"].map((head) => (
+                  <TableCell key={head} align="right">
+                    {head}
+                  </TableCell>
+                ))}
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {Object.entries(EXITS).map(([key, { picks }]) => (
+                <TableRow key={key}>
+                  <TableCell>{{ near: "3 weeks", mid: "3 months", far: "1 year" }[key]}</TableCell>
+                  <TableCell align="right">{picks.reached}%</TableCell>
+                  <TableCell align="right">{picks.won}%</TableCell>
+                  <TableCell align="right" sx={{ color: signed(picks.average) }}>
+                    {gain(picks.average)}
+                  </TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 800 }}>
+                    {percent(picks.yearly)}
+                  </TableCell>
+                  <TableCell align="right">{percent(picks.yearlyLately)}</TableCell>
+                  <TableCell align="right" sx={{ color: tokens.down }}>
+                    {picks.fall}%
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Box>
+        <Typography variant="body2" sx={{ mt: 1.5, lineHeight: 1.55, maxWidth: 820 }}>
+          <b>Day trade:</b> about 90 rules for buying later in the day were tried on 2026 prices, and none beat its charges. The one order that did is {DAY_TRADE.under}% under the last close in the opening auction, in strong shares that few people trade. About{" "}
+          {DAY_TRADE.record.fills} a year filled. Of 100, {DAY_TRADE.record.won} made money: {gain(DAY_TRADE.record.average)} on average after charges, {gain(DAY_TRADE.record.lately)} in 2026. It is the one version left of many that were
+          tried, so a small trial and not a main bet.
+        </Typography>
         <Box component="ul" sx={{ m: 0, mt: 1.5, pl: 2.5, display: "grid", gap: 0.5 }}>
           {[
             "Expect less from here. The rules were chosen on these same years, and any rule looks best on the data it was picked from.",
-            "The lead was smaller in 2024 to 2026 than in 2021 to 2023, and the short-term style lost money in 2025.",
+            "The lead was smaller in 2024 to 2026 than in 2021 to 2023, and both styles lost money in 2025.",
             "The falls are real. The plan dropped about twice as far as the Nifty at its worst, and nothing like 2008 or March 2020 is in the test.",
-            "Each figure is the middle of 24 runs that each hid 30% of the stocks at random; the small range shows the middle 80% of them. Dividends are left out everywhere. The Nifty and equal-amounts rows pay no charges or tax.",
+            "Each figure of the first table is the middle of 60 runs that each hid 30% of the stocks at random; the small range shows the middle 80% of them. Dividends are left out everywhere. The Nifty and equal-amounts rows pay no charges or tax.",
             "News, filings and company accounts could not be tested. They only ever stop a buy or raise a warning.",
           ].map((text) => (
             <Typography key={text} component="li" variant="body2" color="text.secondary" sx={{ lineHeight: 1.55 }}>
@@ -1937,18 +2052,26 @@ function StocksDesk() {
     const summary = portfolioSummary(holdings, market.rows, info);
     const lines = summary.lines.map((line) => {
       const stock = scored(line.symbol);
-      return stock ? { ...line, ...stock, verdict: holdingVerdict(stock.m, stock.scores, stock.catalysts, now, style) } : line;
+      if (!stock) return line;
+      const { m, scores, catalysts } = stock;
+      const own = styleOf(line.lots, style); // a share bought for a set time goes by the rules of that time
+      return { ...line, ...stock, style: own, verdict: holdingVerdict(m, scores, catalysts, now, own, line.lots), hold: holdingPlan({ m, scores, lots: line.lots }, style, now) };
     });
     const mood = marketMood(stocks, market.nifty || [], now);
     // Both styles buy from the mid-term list: it is the score the plan was tested on.
     const picks = topPicks(stocks, "mid", 25, now);
     const plan = moneyPlan({ lines, picks, cash: budget.cash, need: budget.need, deploy: deployShare(mood.above200), style, trades, elsewhere: tax, now });
-    return { stocks, summary, lines, style, mood, picks, plan, budget, year: yearGains(trades, now, tax) };
+    // What the plan sells is no bet, however strong it still looks.
+    const open = stocks.filter((stock) => !plan.sells.some((sale) => sale.line.symbol === stock.symbol));
+    const money = { capital: Math.max(0, plan.capital), now };
+    const main = style === "long" ? "far" : "mid"; // the term the money plan buys for
+    const bets = bestBets(open, { ...money, buys: plan.buys, held: lines.map((line) => line.symbol), main });
+    return { stocks, summary, lines, style, mood, picks, plan, budget, year: yearGains(trades, now, tax), main, bets, orders: dayTrades(open, money) };
   }, [market.rows, market.nifty, news.catalysts, holdings, outside, style, budget, trades, tax]);
 
   const busy = market.status === "loading" || market.status === "scanning";
-  // Corporate records of the holdings and, once the scan has settled, of what the plan buys.
-  const records = useRecords([...symbols, ...(busy ? [] : desk.plan.buys.map((buy) => buy.stock.symbol))]);
+  // Corporate records of the holdings and, once the scan has settled, of what the plan buys and the first bet of each term.
+  const records = useRecords([...symbols, ...(busy ? [] : [...desk.plan.buys, ...Object.values(desk.bets).flatMap((bets) => bets.slice(0, 1))].map(({ stock }) => stock.symbol))]);
   const feeds = useMemo(() => ({ ...news, events: mergeEvents(news.events, records) }), [news, records]);
 
   useEffect(() => {
@@ -2032,6 +2155,8 @@ function StocksDesk() {
           info="Signals use completed sessions only: while the market is open, today's half-formed candle is ignored. Your holdings' prices are refreshed on every visit."
         />
       </Box>
+
+      <BestBets desk={desk} events={feeds.events} market={market} busy={busy} />
 
       <Tabs value={tab} onChange={(_, next) => pickTab(next)} variant="scrollable" scrollButtons={false} sx={{ mb: 3, borderBottom: "1px solid", borderColor: "divider" }}>
         {TABS.map(([key, label]) => (

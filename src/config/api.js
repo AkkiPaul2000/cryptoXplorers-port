@@ -107,4 +107,12 @@ export const StockGrowth = (id) => `${MC_DATA}/stock/financial-historical/overvi
 // Splits, bonuses, dividends and board meetings, newest first, past ones included.
 export const StockActions = (id) => `${MC_DATA}/stock/corporate-action?deviceType=W&section=all&limit=12&scId=${encodeURIComponent(id)}`;
 
+// What is written about one company, as pages. Moneycontrol numbers companies twice: the broker calls go by the id above, the
+// company's own notices by the quote's DISPID. The wrong one brings up another company.
+export const StockBrokerCalls = (id) => `https://www.moneycontrol.com/news/x/brokerage-reports-${encodeURIComponent(id)}-6months.html`;
+
+export const StockNotices = (dispId) => `https://www.moneycontrol.com/company-notices/x/notices/${encodeURIComponent(dispId)}/`;
+
+export const StockTopic = (slug) => `https://www.moneycontrol.com/news/tags/${encodeURIComponent(slug)}.html`;
+
 export const StockId = (query) => `https://www.moneycontrol.com/mccode/common/autosuggestion_solr.php?classic=true&type=1&format=json&query=${encodeURIComponent(query)}`;

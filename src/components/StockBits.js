@@ -7,19 +7,17 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import { useResearch } from "../hooks/useStocks";
 import { tokens } from "../theme/theme";
-import { formatInr, safeUrl, timeAgo } from "../utils/formatters";
-import { HORIZONS, positionSize, tradePlan, whyNotBuy } from "../utils/stocks";
+import { formatInr, rupees, safeUrl, timeAgo } from "../utils/formatters";
+import { HORIZONS, fullDay, positionSize, tradePlan, whyNotBuy } from "../utils/stocks";
 import { ToneChip } from "./NewsCard";
 import { biasColor } from "./Outlook";
 import { IconBadge, InfoTip } from "./ui";
 
 // Small pieces shared by the Indian-stocks desk and its per-stock page.
 
+export { rupees };
 export const TONE_COLOR = { up: tokens.up, down: tokens.down, warn: tokens.orange, neutral: tokens.muted };
 export const stockPath = (symbol) => `/money/${encodeURIComponent(symbol)}`;
-// A share price in Indian grouping; the whole-rupee levels (stops, targets) go without paise.
-export const rupees = (value) =>
-  value == null ? "—" : `₹${value.toLocaleString("en-IN", value >= 250 && Number.isInteger(value) ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 // Wide tables scroll sideways on a phone: the first column stays put, so the numbers keep their names.
 export const tableSx = {
@@ -229,9 +227,7 @@ export function StopPnl({ position, verdict }) {
   );
 }
 
-const GOOD_RUN = { near: "Good 3 weeks", mid: "Good quarter", far: "Good year" };
-
-// Entry, trailing stop and what a good run would look like over a horizon. The size to buy, allowing for the
+// Entry, trailing stop, and the exit price with its last day for a horizon. The size to buy, allowing for the
 // shares already `held`, only shows for a stock the rules would buy.
 export function Plan({ stock, horizon, portfolioValue, held = 0 }) {
   const plan = tradePlan(stock.m, horizon);
@@ -242,8 +238,8 @@ export function Plan({ stock, horizon, portfolioValue, held = 0 }) {
     <Box>
       <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 1 }}>
         <Level label={no ? "Price now" : "Entry near"} value={rupees(plan.entry)} hint="latest price" />
-        <Level label="Trailing stop" value={rupees(plan.stop)} hint={plan.risk > 0 ? `−${plan.risk.toFixed(1)}%` : "already under it"} color={tokens.down} />
-        <Level label={GOOD_RUN[horizon]} value={rupees(plan.target)} hint={`+${plan.reward.toFixed(0)}%`} color={tokens.up} />
+        <Level label="Exit price" value={rupees(plan.target)} hint={`+${plan.reward.toFixed(0)}%, by ${fullDay(plan.until)}`} color={tokens.up} />
+        <Level label="Trailing stop" value={rupees(plan.stop)} hint={plan.risk > 0 ? `−${plan.risk.toFixed(1)}%, at the close` : "already under it"} color={tokens.down} />
       </Box>
       {(no || size) && (
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.75 }}>

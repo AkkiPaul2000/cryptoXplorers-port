@@ -1,298 +1,185 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { Box, Chip, Paper, Tooltip, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+import { Box, Chip, Paper, Table, TableBody, TableCell, TableHead, TableRow, Typography } from "@mui/material";
 import CancelIcon from "@mui/icons-material/Cancel";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import CurrencyRupeeIcon from "@mui/icons-material/CurrencyRupee";
-import ErrorIcon from "@mui/icons-material/Error";
 import FactCheckIcon from "@mui/icons-material/FactCheck";
 import HourglassEmptyIcon from "@mui/icons-material/HourglassEmpty";
 import PauseCircleOutlineIcon from "@mui/icons-material/PauseCircleOutline";
-import RadioButtonUncheckedIcon from "@mui/icons-material/RadioButtonUnchecked";
 import RuleIcon from "@mui/icons-material/Rule";
 import ShieldIcon from "@mui/icons-material/Shield";
 import { tokens } from "../theme/theme";
 import { formatInr } from "../utils/formatters";
-import { TERMS, buyChecks, istDay, oddsFor, positionSize, stockCall, tradePlan, trailingStop } from "../utils/stocks";
+import { planCells } from "../utils/stockReport";
+import { EXITS, KEEP_AT, TERMS, buyChecks, istDay, oddsFor, stockCall } from "../utils/stocks";
 import { biasColor } from "./Outlook";
 import { TONE_COLOR, Tile, rupees, stockPath } from "./StockBits";
-import { InfoTip, SectionTitle } from "./ui";
+import { SectionTitle } from "./ui";
 
-// The first thing on a stock's page: put money in, keep it, or get out, for the short and the long term, with what that
-// has led to before, the prices to act on, and where the money could go instead.
+// The first thing on a stock's page: what to do with it over a day, three weeks, three months and a year, each with its prices,
+// its last day and its odds, what is still missing before a buy, and where the money could go instead.
 
 const AMOUNT = 100000;
 const LATER = { short: "3 months", long: "a year" };
-const CASES = [
-  { key: "bad", label: "Bad case", note: "1 in 10 did worse", color: tokens.down },
-  { key: "usual", label: "Usual", note: "half did better", color: tokens.text },
-  { key: "good", label: "Good case", note: "1 in 10 did better", color: tokens.up },
-];
 const RISKS = [
   ["Low", tokens.up],
   ["Medium", tokens.orange],
   ["High", tokens.down],
 ];
 const ODDS_INFO =
-  "Every week from December 2020 to December 2026, the 500 largest companies of that time were scored with these same rules, including the ones that have since left the market. This is what happened next to stocks with a score and swings like this one's, scaled to how much this stock moves, after charges and tax. Those were mostly good years: in the weaker half of them only about half of all stocks rose. It is not a forecast. Over three weeks it is close to a coin toss, whatever the score.";
-const STOP_INFO =
-  "This price is a trailing stop: the highest price of the last 20 days, less five usual daily ranges (eight for the long term). It rises when the stock makes new highs. Look at the closing price, not at the moves during the day.";
+  "Every week from December 2020 to December 2026, the 500 largest companies of that time were scored with these same rules, including the ones that have since left the market. This is what happened next to stocks with a score and swings like this one's, scaled to how much this stock moves, after charges and tax. Usual means half did better. A good run is the best 1 in 10, a bad one the worst 1 in 10. It is not a forecast.";
 
-const whole = (value) => `₹${Math.round(value).toLocaleString("en-IN")}`;
-const hundreds = (value) => Math.round(value / 100) * 100; // the odds are rough, so no false precision
-const level = (value) => rupees(value >= 250 ? Math.round(value) : value);
-const percent = (value) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value).toFixed(Math.abs(value) < 10 ? 1 : 0)}%`;
-const gain = ({ end }) => percent((hundreds(end) / AMOUNT - 1) * 100);
+const whole = (value) => `₹${(Math.round(value / 100) * 100).toLocaleString("en-IN")}`; // the odds are rough, so no false precision
 const shares = (qty) => `${qty.toLocaleString("en-IN")} share${qty === 1 ? "" : "s"}`;
-
 const CALL_ICON = { up: CheckCircleIcon, warn: HourglassEmptyIcon, down: CancelIcon, neutral: PauseCircleOutlineIcon };
-const ROW_ICON = {
-  yes: [CheckCircleIcon, tokens.up, "Yes"],
-  no: [CancelIcon, tokens.down, "Not yet"],
-  now: [ErrorIcon, tokens.down, "Already true"],
-  later: [RadioButtonUncheckedIcon, tokens.muted, "Not so far"],
+
+const COLUMNS = [
+  ["buy", "Buy at"],
+  ["exit", "Exit price"],
+  ["until", "Last day"],
+  ["stop", "Get out if it closes under"],
+  ["chance", "Of 100 like it"],
+];
+// A share to sell only needs these.
+const SELLING = [
+  ["exit", "Sell at about"],
+  ["until", "Sell on"],
+];
+// One table. On a phone each row turns into a card, and its cells bring their own headings.
+const planSx = {
+  display: { xs: "block", md: "table" },
+  "& tbody": { display: { xs: "block", md: "table-row-group" } },
+  "& th": { px: 1, pt: 0, color: "text.secondary", fontSize: 12, lineHeight: 1.35, verticalAlign: "bottom" },
+  "& thead": { display: { xs: "none", md: "table-header-group" } },
+  "& tbody tr": {
+    display: { xs: "grid", md: "table-row" },
+    gridTemplateColumns: "1fr 1fr",
+    gap: "12px 16px",
+    py: { xs: 2, md: 0 },
+    borderTop: { xs: `1px solid ${tokens.line}`, md: 0 },
+    "&:first-of-type": { borderTop: 0, pt: { xs: 0, md: undefined } },
+  },
+  "& td": { display: { xs: "block", md: "table-cell" }, p: { xs: 0, md: "14px 8px" }, borderBottom: { xs: 0, md: `1px solid ${tokens.line}` }, verticalAlign: "top" },
+  "& tbody tr:last-of-type td": { borderBottom: 0 },
+  "& td.wide": { gridColumn: "1 / -1" },
+  "& td.blank": { display: { xs: "none", md: "table-cell" } },
+  "& td[data-label]::before": { content: { xs: "attr(data-label)", md: "none" }, display: "block", color: "text.secondary", fontSize: 12, lineHeight: 1.4 },
 };
 
-// One condition: whether it holds, what it is, and the figure behind it.
-function Row({ state, children, reading }) {
-  const [Icon, color, meaning] = ROW_ICON[state];
+function Cell({ name, label, value, hint, live }) {
   return (
-    <Box component="li" sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
-      <Icon titleAccess={meaning} sx={{ fontSize: 17, mt: "2px", flexShrink: 0, color }} />
-      <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
-        {children}
-        {reading && (
-          <Box component="span" sx={{ color: "text.secondary" }}>
-            {" · "}
-            {reading}
-          </Box>
-        )}
+    <TableCell data-label={label} className={name === "chance" ? "wide" : undefined}>
+      <Typography variant="body2" fontWeight={live ? 800 : 500} sx={{ lineHeight: 1.45, color: !live ? "text.secondary" : name === "exit" ? tokens.up : name === "stop" ? tokens.down : undefined, whiteSpace: name === "chance" ? "normal" : "nowrap" }}>
+        {value}
       </Typography>
-    </Box>
+      {hint && (
+        <Typography variant="caption" color="text.secondary" display="block" sx={{ lineHeight: 1.4 }}>
+          {hint}
+        </Typography>
+      )}
+    </TableCell>
   );
 }
-const Rows = ({ children }) => (
-  <Box component="ul" sx={{ listStyle: "none", m: 0, p: 0, display: "grid", gap: 0.6 }}>
+
+// The reader's own money only shows in this table, next to the price it goes with.
+function mineAt({ live, hold, qty, order, plan }, position) {
+  if (hold && live) {
+    const up = (price) => {
+      const sum = position.qty * (price - position.avg);
+      return `. You'd be ${formatInr(Math.abs(sum))} ${sum < 0 ? "down" : "up"}`;
+    };
+    return { exit: up(hold.exit), stop: up(hold.stop) };
+  }
+  if (!(qty > 0)) return {};
+  const [buy, sell, stop] = order ? [order.limit, order.exit, order.stop] : [plan.entry, plan.target, plan.stop];
+  return { exit: `, about ${formatInr(qty * (sell - buy))}`, stop: `, about ${formatInr(qty * (buy - stop))}` };
+}
+
+function PlanRow({ row, columns, position, money }) {
+  const { key, title, span, call, why, live, best, more, qty, dear, plan, order } = row;
+  const Icon = CALL_ICON[call.tone];
+  const cells = planCells(row);
+  const mine = mineAt(row, position);
+  const buy = qty > 0 && `${shares(qty)}${more ? " more" : ""}, about ${formatInr(qty * (order ? order.limit : plan.entry))}`;
+  const atMost = live && plan && !(money > 0) && `with at most ${Math.min(10, 100 / plan.risk).toFixed(0)}% of your money`;
+  const enough = live && plan && money > 0 && !buy && !dear;
+  return (
+    <TableRow aria-label={`${title}: ${call.action}`}>
+      <TableCell className="wide" sx={{ whiteSpace: "nowrap" }}>
+        <Typography variant="body2" fontWeight={800} component="span" sx={{ display: { md: "block" }, mr: { xs: 1, md: 0 } }}>
+          {title}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" component="span" sx={{ display: { md: "block" } }}>
+          {span}
+        </Typography>
+        {best && <Chip size="small" label="Main bet" sx={{ height: 20, fontSize: 11, fontWeight: 800, color: tokens.ink, bgcolor: tokens.up, ml: { xs: 1, md: 0 }, mt: { md: 0.5 } }} />}
+      </TableCell>
+      <TableCell className="wide" colSpan={cells ? 1 : columns.length + 1} sx={{ minWidth: { md: 200 } }}>
+        <Typography variant="h6" component="p" sx={{ display: "flex", alignItems: "center", gap: 0.75, fontSize: "1.15rem", lineHeight: 1.25, color: call.tone === "neutral" ? "text.primary" : TONE_COLOR[call.tone] }}>
+          <Icon sx={{ fontSize: 20 }} />
+          {call.action}
+        </Typography>
+        {(buy || atMost) && (
+          <Typography variant="body2" fontWeight={700} sx={{ mt: 0.25, lineHeight: 1.45 }}>
+            {buy || atMost}
+          </Typography>
+        )}
+        {(why || dear || enough) && (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25, lineHeight: 1.5 }}>
+            {[why, dear && "One share costs more than the 10% of your money that the rules put into one stock.", enough && "You have enough of it."].filter(Boolean).join(" ")}
+          </Typography>
+        )}
+      </TableCell>
+      {cells &&
+        columns.map(([name, label]) =>
+          cells[name] ? (
+            <Cell key={name} name={name} label={order && name === "stop" ? "Get out if it falls to" : label} value={cells[name][0]} hint={[cells[name][1], mine[name]].filter(Boolean).join("")} live={live || key === "own"} />
+          ) : (
+            <TableCell key={name} aria-hidden="true" className="blank" />
+          )
+        )}
+    </TableRow>
+  );
+}
+
+const Tips = ({ children }) => (
+  <Box component="ul" sx={{ m: 0, mt: 1.5, pl: 2.25, display: "grid", gap: 0.5, "& li": { color: "text.secondary", fontSize: 14, lineHeight: 1.55 }, "& b": { color: "text.primary" } }}>
     {children}
   </Box>
 );
 
-const Heading = ({ children, info }) => (
-  <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, minHeight: 26, mt: 2.25, mb: 0.75 }}>
-    <Typography variant="subtitle2" fontWeight={800}>
-      {children}
-    </Typography>
-    {info && <InfoTip heading={children} title={info} />}
-  </Box>
-);
-
-// The bad, usual and good outcome on one line, with the money put in marked on it. `scale` is the same for both terms, so
-// the longer one looks as much wider as it is.
-function Range({ odds, scale: [from, to] }) {
-  const at = (value) => ((value - from) / (to - from)) * 100;
-  const line = (start, end, color) => <Box sx={{ position: "absolute", top: 31, height: 2, left: `${at(start)}%`, width: `${at(end) - at(start)}%`, bgcolor: color }} />;
-  const text = CASES.map(({ key, label }) => `${label.toLowerCase()} ${whole(hundreds(odds[key].end))}`).join(", ");
+// Every check before money goes in, the missing ones first, each with the figure behind it.
+function Checks({ stock, term, held }) {
+  const checks = buyChecks(stock, held ? "mid" : term.score)
+    .map((check) => ({ ...check, rule: check.rule.replace("A score", held || term.key === "short" ? "Strength" : "A long-term score") }))
+    .sort((a, b) => a.ok - b.ok);
+  const reading = ({ rule, now, level }) => (level != null ? `closed at ${rupees(stock.m.price)}, ${/^Not/.test(rule) ? "limit" : "needs"} ${rupees(level >= 250 ? Math.round(level) : level)}` : now && (/so far/.test(now) ? now : `now ${now}`));
   return (
-    <>
-      <Box role="img" aria-label={`${whole(AMOUNT)} put in, on a line from the bad to the good case: ${text}`} sx={{ position: "relative", height: 46, mx: 1 }}>
-        <Typography variant="caption" color="text.secondary" sx={{ position: "absolute", top: 0, left: `${at(AMOUNT)}%`, transform: "translateX(-50%)", whiteSpace: "nowrap", lineHeight: 1.2 }}>
-          {whole(AMOUNT)} put in
-        </Typography>
-        <Box sx={{ position: "absolute", top: 17, bottom: 0, left: `${at(AMOUNT)}%`, borderLeft: `1.5px dashed ${tokens.muted}` }} />
-        {line(odds.bad.end, AMOUNT, tokens.down)}
-        {line(AMOUNT, odds.good.end, tokens.up)}
-        {CASES.map(({ key, label, note, color }) => (
-          <Tooltip key={key} title={`${label}: ${whole(hundreds(odds[key].end))}, ${note}`}>
-            <Box sx={{ position: "absolute", top: 20, left: `${at(odds[key].end)}%`, width: 24, height: 24, transform: "translateX(-50%)", display: "grid", placeItems: "center" }}>
-              <Box sx={{ width: 10, height: 10, borderRadius: "50%", bgcolor: color, boxShadow: `0 0 0 2px ${tokens.surface}` }} />
+    <Box sx={{ mt: 2, pt: 2, borderTop: `1px solid ${tokens.line}` }}>
+      <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>
+        {held ? "Buy more only when all of these are true" : "Buy it only when all of these are true"}
+      </Typography>
+      <Box component="ul" sx={{ listStyle: "none", m: 0, p: 0, display: "grid", gap: "6px 24px", gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "repeat(2, minmax(0, 1fr))" } }}>
+        {checks.map((check) => {
+          const Icon = check.ok ? CheckCircleIcon : CancelIcon;
+          return (
+            <Box component="li" key={check.rule} sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
+              <Icon titleAccess={check.ok ? "Yes" : "Not yet"} sx={{ fontSize: 17, mt: "2px", flexShrink: 0, color: check.ok ? tokens.up : tokens.down }} />
+              <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
+                {check.rule}
+                {reading(check) && (
+                  <Box component="span" sx={{ color: "text.secondary" }}>
+                    {" · "}
+                    {reading(check)}
+                  </Box>
+                )}
+              </Typography>
             </Box>
-          </Tooltip>
-        ))}
+          );
+        })}
       </Box>
-      <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1, mt: 0.5 }}>
-        {CASES.map(({ key, label, note, color }) => (
-          <Box key={key}>
-            <Typography variant="caption" color="text.secondary" sx={{ display: "flex", alignItems: "center", gap: 0.6 }}>
-              <Box component="span" sx={{ width: 7, height: 7, borderRadius: "50%", flexShrink: 0, bgcolor: color }} />
-              {label}
-            </Typography>
-            <Typography fontWeight={800} sx={{ lineHeight: 1.35 }}>
-              {whole(hundreds(odds[key].end))}
-            </Typography>
-            <Typography variant="caption" color="text.secondary" display="block" sx={{ lineHeight: 1.35 }}>
-              {gain(odds[key])}, {note}
-            </Typography>
-          </Box>
-        ))}
-      </Box>
-    </>
-  );
-}
-
-// When to leave: the trailing stop, and the strength the rules want to see (or, with too few prices for a score, the 50-day
-// average). What is already true is what the call rests on.
-function GetOut({ stock: { m, scores }, term, position }) {
-  const stop = trailingStop(m, term.key);
-  const under = m.price < stop;
-  const strength = scores.mid?.score;
-  const [weak, rule, reading] =
-    strength == null ? [m.price < m.sma50, `It closes under ${level(m.sma50)}, its 50-day average`, ""] : [strength < term.leave, `Its strength drops under ${term.leave}`, `now ${strength}`];
-  const pnl = (value) => `${formatInr(Math.abs(value))} ${value < 0 ? "down" : "up"}`;
-  return (
-    <Rows>
-      <Row state={under ? "now" : "later"} reading={under ? `already true, it closed at ${level(m.price)}` : `${Math.abs((stop / m.ltp - 1) * 100).toFixed(1)}% lower than now`}>
-        It closes under <b>{rupees(stop)}</b>
-      </Row>
-      <Row state={weak ? "now" : "later"} reading={[weak && "already true", reading].filter(Boolean).join(", ")}>
-        {rule}
-      </Row>
-      {position && !under && (
-        <Typography component="li" variant="body2" color="text.secondary" sx={{ lineHeight: 1.5 }}>
-          Sold at {rupees(stop)}, you would be {pnl(position.qty * (stop - position.avg))} on it. Now you are {pnl(position.pnl)}.
-        </Typography>
-      )}
-    </Rows>
-  );
-}
-
-// When to put money in: every check with its figure, or, once all of them pass, the order.
-function PutIn({ stock, term, call, position, portfolioValue }) {
-  const { m, scores } = stock;
-  const strength = scores.mid?.score;
-  const ask = position ? "Put more in" : "Put money in";
-  const checks = [
-    // A holding is only added to while its own strength is up there, whichever score the term buys on.
-    ...(position && term.score !== "mid" && strength != null ? [{ rule: "Strength of 70 or more", ok: strength >= 70, now: String(strength) }] : []),
-    ...buyChecks(stock, term.score).map((check) => ({ ...check, rule: check.rule.replace("A score", term.key === "short" ? "Strength" : "A long-term score") })),
-  ].sort((a, b) => a.ok - b.ok); // what is still missing first
-  const passes = checks.every((check) => check.ok);
-  if (!passes || (position && call.action !== "Let it run")) {
-    const reading = ({ rule, now, level: needs }) => (needs != null ? `closed at ${level(m.price)}, ${/^Not/.test(rule) ? "limit" : "needs"} ${level(needs)}` : now && (/so far/.test(now) ? now : `now ${now}`));
-    return (
-      <>
-        <Heading>{passes ? `${ask}?` : `${ask} when all of these are true`}</Heading>
-        <Rows>
-          {checks.map((check) => (
-            <Row key={check.rule} state={check.ok ? "yes" : "no"} reading={reading(check)}>
-              {check.rule}
-            </Row>
-          ))}
-        </Rows>
-        {passes && (
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
-            Not now: every check passes, but the call at the top comes first.
-          </Typography>
-        )}
-      </>
-    );
-  }
-
-  const plan = tradePlan(m, term.score);
-  const size = positionSize(plan, portfolioValue);
-  const held = position?.qty || 0;
-  const qty = size ? size.qty - held : 0;
-  const share = Math.min(10, 100 / plan.risk);
-  const buys = plan.risk > 0 && (qty > 0 || !(portfolioValue > 0));
-  const stop = (
-    <>
-      Set a stop at <b>{rupees(plan.stop)}</b> ({percent(-plan.risk)}) as soon as you own it
-    </>
-  );
-  return (
-    <>
-      <Heading>{buys ? `${ask} now` : `${ask}?`}</Heading>
-      <Box sx={{ p: 1.5, borderRadius: "12px", bgcolor: buys ? alpha(tokens.up, 0.08) : "rgba(148,163,184,0.06)" }}>
-        <Typography variant="body2" sx={{ lineHeight: 1.6 }}>
-          {!(plan.risk > 0) ? (
-            <>
-              <b>Not yet.</b> Its price has dropped under its stop since the last close. Wait for the next close before buying.
-            </>
-          ) : qty > 0 ? (
-            <>
-              <b>
-                Buy {shares(qty)}
-                {held > 0 && " more"}, about {formatInr(qty * plan.entry)}.
-              </b>{" "}
-              {stop}: you lose about {formatInr(qty * (plan.entry - plan.stop))} if it is hit.
-            </>
-          ) : size ? (
-            <>
-              <b>Not needed.</b> You have {shares(held)}, and the rules stop at {size.qty.toLocaleString("en-IN")}.
-            </>
-          ) : portfolioValue > 0 ? (
-            <>
-              <b>Not yet.</b> One share costs {rupees(plan.entry)}, more than the rules put into one stock with the money you have.
-            </>
-          ) : (
-            <>
-              <b>Put in at most {share.toFixed(0)}% of your money.</b> {stop}: you lose about {((share * plan.risk) / 100).toFixed(1)}% of your money if it is hit.
-            </>
-          )}
-        </Typography>
-        <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5, lineHeight: 1.5 }}>
-          The size rule: risk at most 1% of your money down to the stop, and never put over 10% in one stock.
-          {!(portfolioValue > 0) && (
-            <>
-              {" "}
-              <Box component={Link} to="/money" sx={{ color: "primary.main" }}>
-                Add your stocks or your cash
-              </Box>{" "}
-              to see the number of shares.
-            </>
-          )}
-        </Typography>
-      </Box>
-    </>
-  );
-}
-
-function Panel({ stock, term, call, odds, strong, scale, position, portfolioValue, mine }) {
-  const { m, scores } = stock;
-  const color = call.tone === "neutral" ? tokens.text : TONE_COLOR[call.tone];
-  const Icon = CALL_ICON[call.tone];
-  return (
-    <Paper variant="glass" component="article" aria-label={`${term.title}: ${call.action}`} sx={{ p: { xs: 2, md: 2.5 }, borderTop: `3px solid ${TONE_COLOR[call.tone]}`, minWidth: 0 }}>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", minHeight: 26 }}>
-        <Typography variant="body2" sx={{ flex: 1, whiteSpace: "nowrap" }}>
-          <b>{term.title}</b>{" "}
-          <Box component="span" sx={{ color: "text.secondary" }}>
-            {term.span}
-          </Box>
-        </Typography>
-        {mine && (
-          <Tooltip title="Picked in the money plan on your desk">
-            <Chip size="small" variant="outlined" color="primary" label="Your style" />
-          </Tooltip>
-        )}
-      </Box>
-      <Typography variant="h3" sx={{ display: "flex", alignItems: "center", gap: 1, mt: 1, fontSize: { xs: "1.7rem", md: "2rem" }, color }}>
-        <Icon sx={{ fontSize: "0.95em" }} />
-        {call.action}
-      </Typography>
-      <Typography variant="body2" sx={{ mt: 0.75, lineHeight: 1.55 }}>
-        {call.reason}
-      </Typography>
-
-      {odds && (
-        <>
-          <Heading info={ODDS_INFO}>
-            What {whole(AMOUNT)} could become in {LATER[term.key]}
-          </Heading>
-          <Range odds={odds} scale={scale} />
-          <Typography variant="body2" sx={{ mt: 1.25, lineHeight: 1.5 }}>
-            <b>{odds.rose} of 100</b> stocks like this were higher {LATER[term.key]} later.{strong && ` With a ${term.key === "short" ? "strength" : "long-term score"} of 70 or more it was ${strong.rose >= odds.rose + 3 ? `${strong.rose}, and ${gain(strong.usual)} in the usual case` : `about the same: ${strong.rose}`}.`}
-          </Typography>
-        </>
-      )}
-      {!m.young && !m.glitch && (
-        <>
-          <Heading info={STOP_INFO}>{position ? "Get out when" : "If you buy it, get out when"}</Heading>
-          <GetOut stock={stock} term={term} position={position} />
-          {(position || scores[term.score]) && <PutIn stock={stock} term={term} call={call} position={position} portfolioValue={portfolioValue} />}
-        </>
-      )}
-    </Paper>
+    </Box>
   );
 }
 
@@ -350,34 +237,29 @@ function Stronger({ picks, held }) {
   );
 }
 
-function StockCall({ stock, rank, research, position, portfolioValue, style, year, stronger }) {
+// `rows` are the plan from planRows(); a stock without a score that isn't held has none, only an answer.
+function StockCall({ stock, rows, rank, research, position, money, style, year, stronger }) {
   const { symbol, m, scores } = stock;
-  const views = TERMS.map((term) => {
-    const odds = (from) => oddsFor(m, from, term, { rank, amount: AMOUNT, year });
-    // For a weaker stock, the same odds had it been a strong one: what waiting, or switching, was worth.
-    return { term, call: stockCall(stock, term, Boolean(position)), odds: odds(scores), strong: scores[term.score]?.score < 70 ? odds({ [term.score]: { score: 70 } }) : null };
-  });
-  const ends = views.flatMap(({ odds }) => (odds ? [odds.bad.end, odds.good.end] : []));
-  const own = views.find(({ term }) => term.key === style) || views[0];
+  const held = Boolean(position);
+  const term = TERMS.find(({ key }) => key === style) || TERMS[0];
+  const own = rows.find((row) => row.key === "own");
+  const picks = rows.filter((row) => row.live && row.plan).sort((a, b) => b.best - a.best);
+  const buying = picks.length > 0;
+  const columns = own?.sell ? SELLING : COLUMNS;
+  const answer = own?.call || rows.find((row) => row.key === term.score)?.call || stockCall(stock, term);
   const strength = scores.mid;
-  const [soon, later] = views.map(({ odds }) => odds);
+  const odds = oddsFor(m, scores, term, { rank, amount: AMOUNT, year });
   // The third of the market its swings put it in, or worse when it has fallen far: a calm share can still slide for a year.
   const swing = rank("swing", m);
   const risk = swing == null ? null : RISKS[Math.max(Math.min(2, Math.floor((swing * 3) / 100)), m.maxDD < -55 ? 2 : m.maxDD < -40 ? 1 : 0)];
   const checks = research?.checks || [];
-  const { poll, profitChange } = research || {};
-  const company = [
-    checks.length > 0 && "checks passed",
-    profitChange != null && (profitChange > 100 ? "profit doubled or is back from a loss" : `profit per share ${percent(profitChange)} in a year`),
-    poll && `${Math.round(poll.buy)}% of ${poll.analysts} analyst${poll.analysts === 1 ? "" : "s"} say buy`,
-  ].filter(Boolean);
 
   return (
     <Box component="section" aria-label="What to do" sx={{ mb: { xs: 4, md: 5 } }}>
       <SectionTitle
-        eyebrow="The short answer"
-        title={position ? `Keep ${symbol}, add more, or get out?` : `Should you put money in ${symbol}?`}
-        subtitle="Two answers, because it depends on how long you can wait. Both read the share price only. The company itself is further down, so look at that too."
+        eyebrow="What to do"
+        title={held ? `Keep ${symbol}, or sell it?` : `Should you buy ${symbol}?`}
+        subtitle="One answer for each length of time. They go by the share price and fresh bad news, not by the company's accounts: those are in the report below."
       />
       <Box sx={{ display: "grid", gap: { xs: 1.5, md: 2 }, gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", md: "repeat(4, minmax(0, 1fr))" }, mb: 2 }}>
         <Tile
@@ -386,16 +268,16 @@ function StockCall({ stock, rank, research, position, portfolioValue, style, yea
           label="Strength"
           value={strength ? `${strength.score} / 100` : "—"}
           valueColor={strength && biasColor(strength.score)}
-          hint={strength ? `stronger than ${strength.score}% of the market` : "needs a year of prices"}
-          info="How the share price has done against the rest of the market over the past year. A buy needs 70 or more. For the short term, a holding is sold under 50."
+          hint={strength ? "against the rest of the market" : "needs a year of prices"}
+          info="How the share price has done against the rest of the market over the past year: 80 means stronger than 80% of it. A buy needs 70 or more."
         />
         <Tile
           icon={<FactCheckIcon />}
           color={tokens.cyan}
           label="Company"
           value={checks.length ? `${checks.filter((check) => check.ok).length} of ${checks.length}` : "—"}
-          hint={company.length ? company.join(", ") : research === undefined ? "loading…" : "no company checks found"}
-          info="Yes-or-no checks on its yearly accounts: profit, sales, debt and cash. The two answers below don't count them, because they read prices only: a strong share of a weak company can still fall fast."
+          hint={checks.length ? "checks on its accounts passed" : research === undefined ? "loading…" : "no company checks found"}
+          info="Yes-or-no checks on its yearly accounts: profit, sales, debt and cash. The plan doesn't count them, because it reads prices only: a strong share of a weak company can still fall fast."
         />
         <Tile
           icon={<ShieldIcon />}
@@ -408,22 +290,108 @@ function StockCall({ stock, rank, research, position, portfolioValue, style, yea
         />
         <Tile
           icon={<CurrencyRupeeIcon />}
-          label="Profit potential"
-          value={later ? `Usual ${gain(later.usual)}` : "—"}
-          hint={later ? `in a year. A good year ${gain(later.good)}, a bad one ${gain(later.bad)}.${soon ? ` In 3 months the usual is ${gain(soon.usual)}.` : ""}` : "too few prices to say"}
+          label={`₹1,00,000 after ${LATER[term.key]}`}
+          value={odds ? whole(odds.usual.end) : "—"}
+          hint={odds ? `is the usual end, with charges and tax paid. A good run ${whole(odds.good.end)}, a bad one ${whole(odds.bad.end)}` : "too few prices to say"}
           info={ODDS_INFO}
         />
       </Box>
 
-      <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "repeat(2, minmax(0, 1fr))" } }}>
-        {views.map((view) => (
-          <Panel key={view.term.key} {...view} stock={stock} scale={[Math.min(...ends), Math.max(...ends)]} position={position} portfolioValue={portfolioValue} mine={view.term.key === style} />
-        ))}
-      </Box>
-      {(own.call.sell || ["Get out", "Switch", "Avoid", "Wait"].includes(own.call.action)) && <Stronger picks={stronger} held={Boolean(position)} />}
-      <Typography variant="caption" color="text.secondary" sx={{ display: ends.length ? "block" : "none", mt: 1.5, fontStyle: "italic" }}>
-        What happened to similar stocks from December 2020 to December 2026, mostly good years for Indian shares. Not a forecast and not investment advice.
-      </Typography>
+      <Paper variant="glass" sx={{ p: { xs: 2, md: 2.5 } }}>
+        {rows.length > 0 ? (
+          <>
+            <Table size="small" sx={planSx}>
+              <TableHead>
+                <TableRow>
+                  <TableCell>For</TableCell>
+                  <TableCell>What to do</TableCell>
+                  {columns.map(([name, label]) => (
+                    <TableCell key={name}>{label}</TableCell>
+                  ))}
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {rows.map((row) => (
+                  <React.Fragment key={row.key}>
+                    {own && row.key === "day" && (
+                      <TableRow>
+                        <TableCell className="wide" colSpan={columns.length + 2} sx={{ pb: "0 !important", borderBottom: "0 !important", fontWeight: 800 }}>
+                          To buy more of it
+                          {buying && (
+                            <Typography component="span" variant="body2" color="text.secondary">
+                              {" "}
+                              (its exit price and last day then count for all your shares)
+                            </Typography>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    <PlanRow row={row} columns={columns} position={position} money={money} />
+                  </React.Fragment>
+                ))}
+              </TableBody>
+            </Table>
+            {(buying || own?.live) && (
+              <Tips>
+                {picks.length > 1 && (
+                  <li>
+                    <b>Pick one length of time{picks[0].best && `, best ${picks[0].span}`}.</b> In testing the strongest buys made {picks.map(({ key, span: time }, i) => `${i ? (i === picks.length - 1 ? " and " : ", ") : ""}${EXITS[key].picks.yearly}%${i ? "" : " a year"} on ${time}`)}, before tax.
+                  </li>
+                )}
+                <li>
+                  <b>At the exit price or on the last day:</b> a strength of {KEEP_AT} or more keeps the share, with a new exit price. Under {KEEP_AT}: sell.
+                </li>
+                <li>
+                  <b>The get-out price</b> moves with the share, so take the newest one from here. Check the price once a day, after 3:30 pm. If it closed under it, sell the next morning. In testing that did better than a stop order that fires during the day.
+                  Still leave one with your broker if you can't check every day.
+                </li>
+                {buying && (
+                  <li>
+                    <b>How much:</b> at most 10% of your money in one share, and at most 1% of your money lost at the get-out price.
+                    {!(money > 0) && (
+                      <>
+                        {" "}
+                        <Box component={Link} to="/money" sx={{ color: "primary.main" }}>
+                          Add your stocks or your cash
+                        </Box>{" "}
+                        to see the number of shares.
+                      </>
+                    )}
+                  </li>
+                )}
+                {!own && (
+                  <li>
+                    <b>The day you buy it,</b> press “I own this stock” above. This page then keeps your exit price and last day.
+                  </li>
+                )}
+              </Tips>
+            )}
+            {rows.some((row) => row.plan && !row.live && !row.more) && (
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5, lineHeight: 1.55 }}>
+                In grey: what the plan would be if you bought it anyway.
+              </Typography>
+            )}
+          </>
+        ) : (
+          <>
+            <Typography variant="h4" component="p" sx={{ fontSize: "1.6rem", color: answer.tone === "neutral" ? "text.primary" : TONE_COLOR[answer.tone] }}>
+              {answer.action}
+            </Typography>
+            <Typography variant="body2" sx={{ mt: 0.75, lineHeight: 1.55 }}>
+              {answer.reason}
+            </Typography>
+          </>
+        )}
+        {strength && !buying && !own?.sell && <Checks stock={stock} term={term} held={held} />}
+      </Paper>
+
+      {(own ? own.sell : ["Avoid", "Wait"].includes(answer.action)) && <Stronger picks={stronger} held={held} />}
+      {strength && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1.5, fontStyle: "italic" }}>
+          {!own?.sell && "Of 100 like it: past buys of shares this strong, every week from December 2020 to December 2026, after charges. Those were mostly good years for Indian shares. "}
+          Not a promise and not investment advice.
+        </Typography>
+      )}
     </Box>
   );
 }

@@ -1,10 +1,11 @@
 import React, { memo, useMemo, useState } from "react";
-import { Box, Paper, Typography } from "@mui/material";
+import { Box, Paper, Table, TableBody, TableCell, TableHead, TableRow, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import { Line } from "react-chartjs-2";
 import { tokens } from "../theme/theme";
 import { formatPercent } from "../utils/formatters";
-import { fullDay, istDate, istDay } from "../utils/stocks";
+import { percent, rough } from "../utils/stockReport";
+import { fullDay, istDate, istDay, sessionAfter } from "../utils/stocks";
 import { sma } from "../utils/technicals";
 import { RangeStat, crosshair } from "./CoinInfo"; // importing it also registers the chart parts used here
 import SelectButtons from "./SelectButtons";
@@ -33,29 +34,53 @@ const axisPrice = (value, index, ticks) => {
   return `₹${value.toLocaleString("en-IN", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 };
 
-// Writes the trailing stop's name and price on its dashed line, with an edge of card colour where the price runs through it.
-const stopName = {
-  id: "stopName",
+// Writes its name and price at the end of each level's dashed line, with an edge of card colour where other lines run through it.
+const levelNames = {
+  id: "levelNames",
   afterDatasetsDraw({ ctx, chartArea, scales, data }) {
-    const line = data.datasets.find((set) => set.borderDash);
-    if (!line) return;
-    const y = scales.y.getPixelForValue(line.data[0]);
-    const text = `${line.label} ${rupees(line.data[0])}`;
-    const at = [text, chartArea.left + 6, y - 8 < chartArea.top + 12 ? y + 16 : y - 8];
-    ctx.save();
-    ctx.font = '600 12px "Inter", sans-serif';
-    ctx.lineJoin = "round";
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = tokens.surface;
-    ctx.strokeText(...at);
-    ctx.fillStyle = tokens.text;
-    ctx.fillText(...at);
-    ctx.restore();
+    data.datasets
+      .filter((set) => set.level)
+      .forEach((line) => {
+        const y = scales.y.getPixelForValue(line.data[0]);
+        const above = y - 8 > chartArea.top + 12;
+        const at = [`${line.label} ${rupees(line.data[0])}`, chartArea.right - 6, above ? y - 8 : y + 16];
+        ctx.save();
+        ctx.font = '600 12px "Inter", sans-serif';
+        ctx.textAlign = "right";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = tokens.surface;
+        ctx.strokeText(...at);
+        ctx.fillStyle = tokens.text;
+        ctx.fillText(...at);
+        ctx.restore();
+      });
   },
 };
 
+// The forecast that goes on from the last close: up to three weeks on the one-month range, up to three months on the others. It
+// runs through the figures of the table below, and widens with the square root of time in between. `last` is the newest day drawn.
+function coneOf([near, mid], days, last) {
+  const end = days < 63 ? near : mid;
+  const times = Array.from({ length: end.sessions }, (_, i) => Date.parse(sessionAfter(end.plan.from, i))).filter((time) => istDate(time) > last);
+  const { entry } = end.plan;
+  const root = Math.sqrt;
+  const path = (part) =>
+    times.map((_, i) => {
+      const step = end.sessions - times.length + i + 1;
+      const [a, b] = [near, mid].map((row) => Math.log(row[part] / entry));
+      return entry * Math.exp(step <= near.sessions ? a * root(step / near.sessions) : a + ((b - a) * (root(step) - root(near.sessions))) / (root(mid.sessions) - root(near.sessions)));
+    });
+  return { end, times, bad: path("bad"), usual: path("usual"), good: path("good") };
+}
+
 function Key({ color, kind = "line", value, children }) {
-  const mark = { line: { width: 16, borderTop: `3px solid ${color}` }, dashed: { width: 16, borderTop: `2px dashed ${color}` }, dot: { width: 10, height: 10, borderRadius: "50%", bgcolor: color } };
+  const mark = {
+    line: { width: 16, borderTop: `3px solid ${color}` },
+    dashed: { width: 16, borderTop: `2px dashed ${color}` },
+    band: { width: 16, height: 12, borderRadius: "3px", bgcolor: alpha(color, 0.3) },
+    dot: { width: 10, height: 10, borderRadius: "50%", bgcolor: color },
+  };
   return (
     <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.75 }}>
       <Box sx={mark[kind]} />
@@ -66,9 +91,51 @@ function Key({ color, kind = "line", value, children }) {
   );
 }
 
-// A stock's daily closes with its 50 and 200-day averages, the trailing stop, and a dot for each dated buy.
-// `candles` are on one price basis, oldest first; `buys` are the holding's lots.
-function StockChart({ name, candles, stop = null, buys = NONE }) {
+// Where the price usually ended for shares like it: what the cone draws, and the year it has no room for.
+function Ends({ outlook }) {
+  return (
+    <Box sx={{ mt: 2.5 }}>
+      <Typography variant="subtitle1" component="h3" fontWeight={800}>
+        The forecast: where the price usually ends
+      </Typography>
+      <Table size="small" sx={{ mt: 0.5, maxWidth: 760, "& td, & th": { px: { xs: 0.5, sm: 1 }, "&:first-of-type": { pl: 0 } }, "& td": { fontSize: { xs: 13, sm: 14 }, "&:first-of-type": { whiteSpace: "nowrap" } }, "& th": { color: "text.secondary", fontSize: { xs: 11, sm: 12 }, lineHeight: 1.35, whiteSpace: "normal", verticalAlign: "bottom" }, "& tr:last-of-type td": { borderBottom: 0 } }}>
+        <TableHead>
+          <TableRow>
+            <TableCell>By</TableCell>
+            <TableCell align="right">Usual price</TableCell>
+            <TableCell align="right">8 in 10 ended between</TableCell>
+            <TableCell align="right">Ended higher</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {outlook.map(({ key, plan, bad, usual, good, rose }) => (
+            <TableRow key={key}>
+              <TableCell>{fullDay(plan.until)}</TableCell>
+              <TableCell align="right">
+                <b>{rupees(rough(usual))}</b>{" "}
+                <Box component="span" sx={{ color: "text.secondary", whiteSpace: "nowrap" }}>
+                  {percent((usual / plan.entry - 1) * 100)}
+                </Box>
+              </TableCell>
+              <TableCell align="right">
+                <span style={{ whiteSpace: "nowrap" }}>{rupees(rough(bad))}</span> and <span style={{ whiteSpace: "nowrap" }}>{rupees(rough(good))}</span>
+              </TableCell>
+              <TableCell align="right">{rose} of 100</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1, lineHeight: 1.5 }}>
+        What came of shares with this strength and these swings, every week from December 2020 to December 2026. 1 in 10 ended under the range and 1 in 10 over it. A guide, not a promise.
+      </Typography>
+    </Box>
+  );
+}
+
+// A stock's daily closes with its 50 and 200-day averages, a dot for each dated buy, and where the price usually goes from here
+// (`outlook`, from forecast()) with the prices to sell at: `exit` and `stop` of the shares held, or else of the plan for the time
+// the cone covers. `candles` are on one price basis, oldest first; `buys` are the holding's lots.
+function StockChart({ name, candles, outlook = null, exit = null, stop = null, buys = NONE }) {
   const [days, setDays] = useState(126);
 
   const view = useMemo(() => {
@@ -90,56 +157,71 @@ function StockChart({ name, candles, stop = null, buys = NONE }) {
       const at = buy.date >= istDate(shown[0].t) ? shown.findIndex((x) => istDate(x.t) >= buy.date) : -1;
       if (at >= 0) bought.set(at, [...(bought.get(at) || []), buy]);
     });
+    const last = shown[shown.length - 1].t;
+    const cone = outlook && coneOf(outlook, days, istDate(last));
+    const plan = cone && stop == null ? cone.end.plan : null;
     return {
       shown,
       lines,
       bought,
-      dateLabel: axisDate(shown[0].t, shown[shown.length - 1].t),
+      cone,
+      levels: [
+        ["Exit price", plan ? plan.target : exit],
+        ["Get out under", plan ? plan.stop : stop],
+      ].filter(([, value]) => value != null),
+      dateLabel: axisDate(shown[0].t, cone ? cone.times[cone.times.length - 1] : last),
       change: (shown[shown.length - 1].c / shown[0].c - 1) * 100,
       high: Math.max(...shown.map((x) => x.h)),
       low: Math.min(...shown.map((x) => x.l)),
     };
-  }, [candles, days, buys]);
+  }, [candles, days, buys, outlook, exit, stop]);
 
-  const data = useMemo(
-    () =>
-      view && {
-        labels: view.shown.map((x) => x.t),
-        datasets: [
-          ...view.lines.map(({ label, color, series }, index) => ({
-            label,
-            data: series,
-            borderColor: color,
-            borderWidth: 2,
-            borderJoinStyle: "round",
-            fill: index === 0 && "start",
-            backgroundColor: alpha(color, 0.1),
-            pointRadius: 0,
-            pointHoverRadius: 5,
-            pointHoverBackgroundColor: color,
-            pointHoverBorderColor: tokens.surface,
-            pointHoverBorderWidth: 2,
-          })),
-          stop != null && { label: "Trailing stop", data: view.shown.map(() => stop), borderColor: tokens.muted, borderWidth: 1.5, borderDash: [6, 4], pointRadius: 0, pointHoverRadius: 0 },
-          view.bought.size > 0 && {
-            label: "You bought",
-            data: view.shown.map((x, i) => (view.bought.has(i) ? x.c : null)),
-            order: -1, // drawn over the lines
-            showLine: false,
-            borderColor: tokens.text,
-            pointRadius: 6,
-            pointHoverRadius: 8,
-            pointBackgroundColor: tokens.text,
-            pointHoverBackgroundColor: tokens.text,
-            pointBorderColor: tokens.surface,
-            pointHoverBorderColor: tokens.surface,
-            pointBorderWidth: 2,
-            pointHoverBorderWidth: 2,
-          },
-        ].filter(Boolean),
-      },
-    [view, stop]
-  );
+  const data = useMemo(() => {
+    if (!view) return null;
+    const { shown, cone } = view;
+    const labels = [...shown.map((x) => x.t), ...(cone ? cone.times : [])];
+    // The cone starts on the last close, so that it joins the price line.
+    const ahead = (path) => [...Array(shown.length - 1).fill(null), cone.end.plan.entry, ...path];
+    const quiet = { pointRadius: 0, pointHoverRadius: 0 };
+    return {
+      labels,
+      datasets: [
+        ...view.lines.map(({ label, color, series }, index) => ({
+          label,
+          data: series,
+          borderColor: color,
+          borderWidth: 2,
+          borderJoinStyle: "round",
+          fill: index === 0 && "start",
+          backgroundColor: alpha(color, 0.1),
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: color,
+          pointHoverBorderColor: tokens.surface,
+          pointHoverBorderWidth: 2,
+        })),
+        cone && { label: "Usual", ahead: true, data: ahead(cone.usual), borderColor: PRICE, borderWidth: 2, borderDash: [2, 4], ...quiet },
+        ...view.levels.map(([label, value]) => ({ label, level: true, data: labels.map(() => value), borderColor: tokens.muted, borderWidth: 1.5, borderDash: [6, 4], ...quiet })),
+        cone && { label: "8 in 10", ahead: true, data: ahead(cone.good), borderWidth: 0, fill: "+1", backgroundColor: alpha(PRICE, 0.16), ...quiet },
+        cone && { label: "low", ahead: true, data: ahead(cone.bad), borderWidth: 0, ...quiet },
+        view.bought.size > 0 && {
+          label: "You bought",
+          data: shown.map((x, i) => (view.bought.has(i) ? x.c : null)),
+          order: -1, // drawn over the lines
+          showLine: false,
+          borderColor: tokens.text,
+          pointRadius: 6,
+          pointHoverRadius: 8,
+          pointBackgroundColor: tokens.text,
+          pointHoverBackgroundColor: tokens.text,
+          pointBorderColor: tokens.surface,
+          pointHoverBorderColor: tokens.surface,
+          pointBorderWidth: 2,
+          pointHoverBorderWidth: 2,
+        },
+      ].filter(Boolean),
+    };
+  }, [view]);
 
   const options = useMemo(
     () => ({
@@ -159,16 +241,20 @@ function StockChart({ name, candles, stop = null, buys = NONE }) {
           titleColor: tokens.muted,
           bodyColor: tokens.text,
           footerColor: tokens.text,
-          filter: ({ dataset }) => dataset.showLine !== false,
+          filter: ({ dataset, dataIndex }) => dataset.showLine !== false && dataset.label !== "low" && (!dataset.ahead || dataIndex >= view.shown.length),
           itemSort: (a, b) => a.datasetIndex - b.datasetIndex,
           callbacks: {
             title: (items) => fullDay(istDate(Number(items[0].label))),
-            label: ({ dataset, parsed }) => ` ${rupees(Number(parsed.y.toFixed(2)))}  ${dataset.label}`,
-            labelColor: ({ dataset }) => ({ borderColor: dataset.borderColor, backgroundColor: dataset.borderColor, borderWidth: 2 }),
+            label: ({ dataset, parsed, dataIndex }) => {
+              if (!dataset.ahead) return ` ${rupees(Number(parsed.y.toFixed(2)))}  ${dataset.label}`;
+              const at = dataIndex - view.shown.length;
+              return dataset.label === "Usual" ? ` ${rupees(rough(parsed.y))}  usual price by then` : ` ${rupees(rough(view.cone.bad[at]))} to ${rupees(rough(parsed.y))}  8 in 10`;
+            },
+            labelColor: ({ dataset }) => ({ borderColor: dataset.borderColor || PRICE, backgroundColor: dataset.borderColor || PRICE, borderWidth: 2 }),
             labelPointStyle: () => ({ pointStyle: "line", rotation: 0 }),
             // Every buy whose dot is under the pointer: on a phone a dot covers several days.
             footer: ([{ chart, dataIndex }]) => {
-              const reach = (8 * view.shown.length) / chart.chartArea.width;
+              const reach = (8 * chart.data.labels.length) / chart.chartArea.width;
               return [...view.bought]
                 .filter(([at]) => Math.abs(at - dataIndex) <= reach)
                 .flatMap(([, lots]) => lots.map((buy) => `Bought ${buy.qty.toLocaleString("en-IN")} at ${rupees(buy.avg)} on ${fullDay(buy.date)}`));
@@ -197,7 +283,7 @@ function StockChart({ name, candles, stop = null, buys = NONE }) {
   );
 
   if (!view) return null;
-  const { shown, lines, bought, change, high, low } = view;
+  const { shown, lines, bought, cone, levels, change, high, low } = view;
   const [first, last] = [shown[0], shown[shown.length - 1]];
 
   return (
@@ -206,7 +292,7 @@ function StockChart({ name, candles, stop = null, buys = NONE }) {
         <Box sx={{ minWidth: 0, flex: "1 1 240px" }}>
           <Typography variant="h5">{name} price chart</Typography>
           <Typography variant="body2" color="text.secondary">
-            Daily closing prices on the NSE, adjusted for splits and bonuses
+            Daily closing prices on the NSE, adjusted for splits and bonuses{cone && ", and where they usually go from here"}
           </Typography>
         </Box>
         <Box sx={{ flexShrink: 0, maxWidth: "100%" }}>
@@ -224,10 +310,15 @@ function StockChart({ name, candles, stop = null, buys = NONE }) {
             {line.label}
           </Key>
         ))}
-        {stop != null && (
-          <Key color={tokens.muted} kind="dashed" value={stop}>
-            Trailing stop
-          </Key>
+        {cone && (
+          <>
+            <Key color={PRICE} kind="dashed">
+              Usual path
+            </Key>
+            <Key color={PRICE} kind="band">
+              8 in 10 ended in here
+            </Key>
+          </>
         )}
         {bought.size > 0 && (
           <Key color={tokens.text} kind="dot">
@@ -239,12 +330,13 @@ function StockChart({ name, candles, stop = null, buys = NONE }) {
         <Line
           data={data}
           options={options}
-          plugins={[crosshair, stopName]}
-          aria-label={`${name}, daily closing prices from ${fullDay(istDate(first.t))} to ${fullDay(istDate(last.t))}: ${formatPercent(change)}, highest ${rupees(high)}, lowest ${rupees(low)}. ${lines
-            .map((line) => `${line.label} ${rupees(Number(line.now.toFixed(2)))}`)
-            .join(", ")}${stop == null ? "" : `, trailing stop ${rupees(stop)}`}.`}
+          plugins={[crosshair, levelNames]}
+          aria-label={`${name}, daily closing prices from ${fullDay(istDate(first.t))} to ${fullDay(istDate(last.t))}: ${formatPercent(change)}, highest ${rupees(high)}, lowest ${rupees(low)}. ${[...lines.map((line) => [line.label, Number(line.now.toFixed(2))]), ...levels]
+            .map(([label, value]) => `${label} ${rupees(value)}`)
+            .join(", ")}.${cone ? ` By ${fullDay(cone.end.plan.until)} the price usually ends at about ${rupees(rough(cone.end.usual))}, and 8 in 10 ended between ${rupees(rough(cone.end.bad))} and ${rupees(rough(cone.end.good))}.` : ""}`}
         />
       </Box>
+      {outlook && <Ends outlook={outlook} />}
     </Paper>
   );
 }

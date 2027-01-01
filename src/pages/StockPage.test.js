@@ -29,25 +29,32 @@ const open = (symbol, { ago = 0, cash = 0 } = {}) => {
     </MemoryRouter>
   );
 };
-const answer = (name) => screen.findByRole("article", { name }, { timeout: 20000 });
+// By label: working out the name of every row in the technical tables takes jsdom most of a minute.
+const answer = (name) => screen.findByLabelText(name, {}, { timeout: 20000 });
+const report = () => screen.getByLabelText("The report");
 
-test("a weak stock says avoid, with the odds and what is missing; owning it turns that into get out", async () => {
+test("a weak stock says avoid, with the plan and what is missing; owning it turns that into get out", async () => {
   open("ITC");
   const short = await answer("Short term: Avoid");
-  expect(short).toHaveTextContent(/What ₹1,00,000 could become in 3 months.*Bad case₹[\d,]+−\d+%.*Usual₹[\d,]+.*Good case₹[\d,]+\+\d+%/);
-  expect(short).toHaveTextContent(/\d\d of 100 stocks like this were higher 3 months later\./);
-  expect(short).toHaveTextContent(/If you buy it, get out when.*It closes under ₹[\d.]+/);
-  expect(within(short).getByText("Put money in when all of these are true")).toBeInTheDocument();
-  expect(within(short).getAllByRole("listitem").map((row) => row.textContent)).toContainEqual(expect.stringMatching(/^Not yetStrength of 70 or more · now \d+$/));
+  expect(short).toHaveTextContent(/Weaker than \d+% of the market\..*₹[\d.]+the price now.*₹[\d.]+\+\d.*20\d\d.*₹[\d.]+.*\d\d reached the exit price, \d\d made money/);
+  expect(await answer("Mid term: Avoid")).toBeInTheDocument();
   expect(await answer("Long term: Avoid")).toBeInTheDocument();
+  expect(await answer("Day trade: Skip")).toHaveTextContent(/Not for a day trade: its strength is \d+, and this needs 70\./);
+  const todo = screen.getByLabelText("What to do");
+  expect(within(todo).getByText("Buy it only when all of these are true")).toBeInTheDocument();
+  expect(within(todo).getAllByRole("listitem").map((row) => row.textContent)).toContainEqual(expect.stringMatching(/^Not yetStrength of 70 or more · now \d+$/));
+  expect(report()).toHaveTextContent(/In short|Don't buy it now\./);
+  expect(screen.getByText("The forecast: where the price usually ends")).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "I own this stock" }));
   fireEvent.change(await screen.findByLabelText("Quantity"), { target: { value: "10" } });
   fireEvent.change(screen.getByLabelText("Buy price (₹)"), { target: { value: "200" } });
   fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
-  const verdict = await answer("Short term: Get out");
-  expect(verdict).toHaveTextContent(/Put more in when all of these are true/);
+  const verdict = await answer("Your shares: Get out");
+  expect(verdict).toHaveTextContent(/₹[\d.]+the price now.*20\d\din the morning/);
+  expect(screen.queryByLabelText(/term:/)).not.toBeInTheDocument(); // to sell, so no plan to buy
+  expect(report()).toHaveTextContent(/Sell it on \w+day/);
   expect(document.body).toHaveTextContent("You hold10 @ ₹200.00");
   expect(stored("money-portfolio-v1")).toEqual([{ symbol: "ITC", qty: 10, avg: 200 }]);
 
@@ -59,14 +66,16 @@ test("a weak stock says avoid, with the odds and what is missing; owning it turn
 test("a strong stock says buy, with an order sized to the cash", async () => {
   open("TCS", { cash: 100000 });
   const short = await answer("Short term: Buy");
-  expect(short).toHaveTextContent(/Put money in now.*Buy \d+ shares, about ₹[\d,]+\. Set a stop at ₹[\d.]+ \(−[\d.]+%\) as soon as you own it: you lose about ₹[\d,]+ if it is hit\./);
-  const [, spent] = /about ₹([\d,]+)\./.exec(short.textContent);
+  expect(short).toHaveTextContent(/\d+ shares, about ₹[\d,]+/);
+  const [, spent] = /shares, about ₹([\d,]+?)Stronger/.exec(short.textContent);
   expect(Number(spent.replace(/,/g, ""))).toBeLessThanOrEqual(10000); // never over 10% in one stock
+  expect(await answer("Mid term: Buy")).toHaveTextContent(/Main bet/);
+  expect(report()).toHaveTextContent(/Buy it on \w+day,? \d+ \w+ and hold it for 3 months\./);
 }, 40000);
 
 test("a stock that stopped trading gets a warning and no answer", async () => {
   open("TCS", { ago: 28, cash: 100000 });
   expect(await screen.findByText(/^Last traded on \d+ \w+ \d{4}\.$/, {}, { timeout: 20000 })).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "What to do" })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("What to do")).not.toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(/of 100 stocks|Buy \d|The scores behind/);
 }, 40000);
